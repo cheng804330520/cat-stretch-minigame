@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>拉长猫猫 · 在线试玩</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #e9dfd0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    #phone-frame {
+      position: relative;
+      height: min(96vh, 844px);
+      aspect-ratio: 390 / 844;
+      max-width: 96vw;
+      border-radius: 28px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(74, 46, 27, 0.22);
+      background: #f6efe4;
+    }
+    #game-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: pointer;
+    }
+    /* 模拟微信右上角胶囊（仅视觉提示安全区，不拦截点击） */
+    #wx-capsule {
+      position: absolute;
+      top: 5.68%;
+      right: 1.8%;
+      width: 22.3%;
+      height: 3.79%;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(92, 59, 40, 0.16);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="phone-frame">
+    <canvas id="game-canvas"></canvas>
+    <div id="wx-capsule" aria-hidden="true"></div>
+  </div>
+  <script src="./wx-shim.js"></script>
+  <script>
+    window.runMiniGameEntry('./game.js');
+  </script>
+</body>
+</html>
