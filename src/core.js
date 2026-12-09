@@ -1,4 +1,6 @@
-// PichattoCore: 零 DOM 依赖纯逻辑核心层（v1.1 含斜拉吸附容错、睡猫唤醒回调、每日挑战与星级存档）
+// PichattoCore: 零 DOM 依赖纯逻辑核心层（v1.2 含里程碑进度、每日月历打卡存档与埋点钩子）
+const { MILESTONES } = require('./quotes');
+
 class PichattoCore {
   constructor(platform, audio, hooks) {
     this.platform = platform;
@@ -32,6 +34,50 @@ class PichattoCore {
     this.levelStars = platform.getStorage('cat_stretch_stars', {});
     this.unlockedBreeds = new Set(platform.getStorage('cat_stretch_breeds', [0, 1, 2]));
     this.dailyStats = platform.getStorage('cat_stretch_daily', { streak: 0, lastDate: '' });
+    this.dailyDates = new Set(platform.getStorage('cat_stretch_daily_dates', []));
+    this._syncMilestoneBreeds();
+  }
+
+  _syncMilestoneBreeds() {
+    const cleared = this.clearedLevels.size;
+    let changed = false;
+    MILESTONES.forEach(m => {
+      if (cleared >= m.count && !this.unlockedBreeds.has(m.breedIdx)) {
+        this.unlockedBreeds.add(m.breedIdx);
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
+    }
+  }
+
+  getNextMilestone() {
+    const cleared = this.clearedLevels.size;
+    for (let i = 0; i < MILESTONES.length; i++) {
+      const m = MILESTONES[i];
+      if (!this.unlockedBreeds.has(m.breedIdx) || cleared < m.count) {
+        const prevCount = i > 0 ? MILESTONES[i - 1].count : 0;
+        const span = Math.max(1, m.count - prevCount);
+        const pct = Math.max(0, Math.min(1, (cleared - prevCount) / span));
+        return {
+          done: false,
+          target: m.count,
+          current: cleared,
+          remaining: Math.max(0, m.count - cleared),
+          breedIdx: m.breedIdx,
+          label: m.label,
+          pct
+        };
+      }
+    }
+    return { done: true, target: MILESTONES[MILESTONES.length - 1].count, current: cleared, remaining: 0, breedIdx: 9, label: '全部猫咪', pct: 1 };
+  }
+
+  getLeadBreedIdx() {
+    if (!this.level || !this.level.nodes || !this.level.nodes.length) return 0;
+    const n = this.level.nodes[0];
+    return n.straight ? 9 : ((this.level.breedOffset || 0) % 9);
   }
 
   loadLevel(lvlObj, idx = 0, mode = 'main', dailyDate = '') {
@@ -55,12 +101,12 @@ class PichattoCore {
     this.hasMovedInLevel = false;
     this.errorNodeIdx = -1;
     this.errorUntil = 0;
+    this.platform.reportEvent('level_start', { level_id: lvlObj.id, mode });
     if (this.hooks.onLevelLoaded) this.hooks.onLevelLoaded(lvlObj, idx, mode);
   }
 
   isLevelUnlocked(idx, devMode = false) {
     if (devMode) return true;
-    // 默认开放前 10 关方便体验各机制，之后逐关解锁
     if (idx < 10) return true;
     return this.clearedLevels.has(idx) || this.clearedLevels.has(idx + 1);
   }
@@ -80,7 +126,10 @@ class PichattoCore {
     return `${y}-${m}-${day}`;
   }
 
-  // 根据日期种子从高阶题库确定性生成每日挑战关
+  isTodayDailyCleared() {
+    return this.dailyDates.has(this.getTodayStr());
+  }
+
   buildDailyLevel(levels, dateStr) {
     const str = dateStr || this.getTodayStr();
     let hash = 2166136261;
@@ -270,7 +319,6 @@ class PichattoCore {
     const [lr, lc] = path[len - 1];
     if (nr === lr && nc === lc) return;
 
-    // 隧道入口停留保护
     if (this.portalHoldCell && this.portalHoldCell[0] === nr && this.portalHoldCell[1] === nc) return;
     if (this.portalHoldCell && len >= 3 && path[len - 3][0] === nr && path[len - 3][1] === nc) {
       path.pop();
@@ -282,7 +330,6 @@ class PichattoCore {
       return;
     }
 
-    // 正常回退一格（若刚跨过隧道则成对收回）
     if (len >= 2 && path[len - 2][0] === nr && path[len - 2][1] === nc) {
       const popped = path.pop();
       const nt = path[path.length - 1];
@@ -295,11 +342,9 @@ class PichattoCore {
       return;
     }
 
-    // 斜向拖拽自动吸附容错：对角相邻格尝试通过合法正交过渡格拐弯
     const dr = nr - lr, dc = nc - lc;
     if (Math.abs(dr) === 1 && Math.abs(dc) === 1) {
       const candidates = [[lr, nc], [nr, lc]];
-      // 优先选择能沿用上一步方向或可继续通往目标的过渡格
       const validBridges = candidates.filter(([br, bc]) => this.canStepTo(nodeIdx, br, bc).ok);
       if (validBridges.length > 0) {
         let chosen = validBridges[0];
@@ -467,12 +512,11 @@ class PichattoCore {
     const stars = this.getStarCount();
     if (this.audio) this.audio.playWin();
 
-    // 解锁本关出场猫咪品种
+    const prevBreedsCount = this.unlockedBreeds.size;
     this.level.nodes.forEach((n, idx) => {
       const bIdx = n.straight ? 9 : ((idx + (this.level.breedOffset || 0)) % 9);
       this.unlockedBreeds.add(bIdx);
     });
-    this.platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
 
     if (this.mode === 'main') {
       this.clearedLevels.add(this.level.id);
@@ -484,6 +528,10 @@ class PichattoCore {
       }
     } else if (this.mode === 'daily') {
       const today = this.dailyDate || this.getTodayStr();
+      if (!this.dailyDates.has(today)) {
+        this.dailyDates.add(today);
+        this.platform.setStorage('cat_stretch_daily_dates', [...this.dailyDates]);
+      }
       if (this.dailyStats.lastDate !== today) {
         this.dailyStats.streak = (this.dailyStats.streak || 0) + 1;
         this.dailyStats.lastDate = today;
@@ -491,7 +539,12 @@ class PichattoCore {
       }
     }
 
-    if (this.hooks.onWin) this.hooks.onWin({ stars, retracts: this.retractCount, mode: this.mode });
+    this._syncMilestoneBreeds();
+    this.platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
+    this.platform.reportEvent('level_win', { level_id: this.level.id, stars, mode: this.mode });
+
+    const newlyUnlocked = this.unlockedBreeds.size > prevBreedsCount;
+    if (this.hooks.onWin) this.hooks.onWin({ stars, retracts: this.retractCount, mode: this.mode, newlyUnlocked });
   }
 }
 

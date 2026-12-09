@@ -1,9 +1,12 @@
-// PlatformAdapter: 微信小游戏原生 wx.* API 适配层（零 DOM 依赖）
+// PlatformAdapter: 微信小游戏原生 wx.* API 适配层（v1.2 含插屏广告、场景埋点与战绩图分享）
 class PlatformAdapter {
   constructor() {
     this.isWX = typeof wx !== 'undefined' && typeof wx.getSystemInfoSync === 'function';
-    this.adUnitId = ''; // 上线前填入你的微信激励视频广告位 ID
+    this.adUnitId = '';             // 上线前填入激励视频广告位 ID
+    this.interstitialAdUnitId = ''; // 上线前填入插屏广告位 ID
     this.rewardedAd = null;
+    this.interstitialAd = null;
+    this.clearsSinceInterstitial = 0;
   }
 
   getSystemInfo() {
@@ -83,6 +86,15 @@ class PlatformAdapter {
     } catch (_) {}
   }
 
+  // 微信场景分析 / 自定义事件上报钩子（无真机环境时静默跳过）
+  reportEvent(eventName, params) {
+    try {
+      if (this.isWX && typeof wx.reportEvent === 'function') {
+        wx.reportEvent(eventName, params || {});
+      }
+    } catch (_) {}
+  }
+
   shareAppMessage(opts) {
     try {
       if (this.isWX && typeof wx.shareAppMessage === 'function') {
@@ -93,14 +105,44 @@ class PlatformAdapter {
     return false;
   }
 
+  // 优先截取当前满屏猫猫战绩图再唤起微信分享
+  shareCanvasSnapshot(canvas, opts) {
+    const payload = opts || { title: '快来一起拉长猫猫，把整个房间铺满吧！' };
+    try {
+      if (this.isWX && canvas && typeof canvas.toTempFilePath === 'function' && typeof wx.shareAppMessage === 'function') {
+        canvas.toTempFilePath({
+          x: 0,
+          y: 0,
+          width: canvas.width,
+          height: canvas.height,
+          destWidth: 500,
+          destHeight: 400,
+          fileType: 'jpg',
+          quality: 0.85,
+          success: (res) => {
+            wx.shareAppMessage({ title: payload.title, imageUrl: res.tempFilePath });
+          },
+          fail: () => {
+            wx.shareAppMessage(payload);
+          }
+        });
+        return true;
+      }
+    } catch (_) {}
+    return this.shareAppMessage(payload);
+  }
+
   showRewardedVideoAd(onReward) {
+    this.reportEvent('reward_ad_trigger', { slot: 'hint_autofill' });
     if (this.isWX && this.adUnitId && typeof wx.createRewardedVideoAd === 'function') {
       if (!this.rewardedAd) {
         this.rewardedAd = wx.createRewardedVideoAd({ adUnitId: this.adUnitId });
       }
       const onClose = (res) => {
         if (this.rewardedAd.offClose) this.rewardedAd.offClose(onClose);
-        onReward(!!(res && res.isEnded));
+        const ended = !!(res && res.isEnded);
+        this.reportEvent('reward_ad_close', { ended: ended ? 1 : 0 });
+        onReward(ended);
       };
       this.rewardedAd.onClose(onClose);
       this.rewardedAd.show().catch(() => {
@@ -108,8 +150,24 @@ class PlatformAdapter {
       });
       return;
     }
-    // 未配置正式广告位时，开发与试玩模式直接发放奖励
     onReward(true);
+  }
+
+  // 温和插屏节奏：前 3 关绝对零广告，之后每过 3 关触发一次（未配广告位时静默跳过）
+  maybeShowInterstitial(levelId) {
+    if (levelId <= 3) return;
+    this.clearsSinceInterstitial += 1;
+    if (this.clearsSinceInterstitial < 3) return;
+    this.clearsSinceInterstitial = 0;
+
+    if (this.isWX && this.interstitialAdUnitId && typeof wx.createInterstitialAd === 'function') {
+      try {
+        if (!this.interstitialAd) {
+          this.interstitialAd = wx.createInterstitialAd({ adUnitId: this.interstitialAdUnitId });
+        }
+        this.interstitialAd.show().catch(() => {});
+      } catch (_) {}
+    }
   }
 }
 

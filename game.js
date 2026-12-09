@@ -1,4 +1,4 @@
-// 拉长猫猫 · 微信小游戏原生入口 (v1.1 零 DOM、零 roundRect、零 Emoji)
+// 拉长猫猫 · 微信小游戏原生入口 (v1.2 含极简首屏、每日月历打卡、热梗结算与战绩图分享)
 const PlatformAdapter = require('./src/platform');
 const AudioEngine = require('./src/audio');
 const PichattoCore = require('./src/core');
@@ -55,9 +55,13 @@ const core = new PichattoCore(platform, audio, {
     renderer.triggerBounce(nodeIdx, 0.22, 260);
     ui.showToast('睡猫被吵醒啦，快帮它伸懒腰！', 1800);
   },
-  onWin: () => {
+  onWin: (info) => {
     lastLayout = ui.computeLayout(core);
+    ui.prepareWinCard(core);
     renderer.startWinWave(core, lastLayout);
+    if (info && info.newlyUnlocked) {
+      ui.showToast('解锁新猫咪啦！去图鉴看看吧', 2000);
+    }
   }
 });
 
@@ -65,16 +69,22 @@ function enterMainLevel(idx) {
   const safe = Math.max(0, Math.min(LEVELS.length - 1, idx));
   platform.setStorage('cat_stretch_current_idx', safe);
   core.loadLevel(LEVELS[safe], safe, 'main');
+  ui.scene = 'play';
+  ui.activeModal = null;
 }
 
 function enterDailyLevel() {
   const today = core.getTodayStr();
   const dailyLvl = core.buildDailyLevel(LEVELS, today);
   core.loadLevel(dailyLvl, core.levelIdx, 'daily', today);
+  ui.scene = 'play';
+  ui.activeModal = null;
   ui.showToast('已进入今日每日挑战', 1500);
 }
 
-enterMainLevel(savedIdx);
+// 预加载当前主线关卡，默认先停留在极简首屏
+core.loadLevel(LEVELS[savedIdx], savedIdx, 'main');
+ui.scene = 'home';
 
 function hitBoard(x, y) {
   const g = lastLayout || ui.computeLayout(core);
@@ -90,6 +100,22 @@ function handleZoneAction(z) {
     ui.handleTitleTap();
     return true;
   }
+  if (z.id === 'home_hero_cat') {
+    audio.playStep(4);
+    ui.cycleHeroCat(core);
+    return true;
+  }
+  if (z.id === 'home_play') {
+    audio.playClick();
+    enterMainLevel(core.levelIdx);
+    return true;
+  }
+  if (z.id === 'go_home') {
+    audio.playClick();
+    ui.activeModal = null;
+    ui.scene = 'home';
+    return true;
+  }
   if (z.id === 'sound') {
     const on = audio.toggle();
     ui.showToast(on ? '音效与轻音乐已开启' : '已切换为静音模式', 1300);
@@ -103,14 +129,19 @@ function handleZoneAction(z) {
   }
   if (z.id === 'dex') {
     audio.playClick();
+    platform.reportEvent('open_dex', { unlocked: core.unlockedBreeds.size });
     ui.activeModal = ui.activeModal === 'dex' ? null : 'dex';
     return true;
   }
-  if (z.id === 'daily') {
+  if (z.id === 'daily_cal') {
     audio.playClick();
-    ui.activeModal = null;
-    if (core.mode === 'daily') enterMainLevel(core.levelIdx);
-    else enterDailyLevel();
+    platform.reportEvent('open_daily_cal', { streak: core.dailyStats.streak || 0 });
+    ui.activeModal = ui.activeModal === 'daily_cal' ? null : 'daily_cal';
+    return true;
+  }
+  if (z.id === 'start_daily') {
+    audio.playClick();
+    enterDailyLevel();
     return true;
   }
   if (z.id === 'modal_close' || z.id === 'modal_bg') {
@@ -126,7 +157,6 @@ function handleZoneAction(z) {
   }
   if (z.id === 'pick_level') {
     audio.playClick();
-    ui.activeModal = null;
     enterMainLevel(z.payload.idx);
     return true;
   }
@@ -157,18 +187,29 @@ function handleZoneAction(z) {
     enterMainLevel((core.levelIdx + 1) % LEVELS.length);
     return true;
   }
+  if (z.id === 'win_cat_tap') {
+    audio.playStep(5);
+    ui.cycleWinQuote();
+    return true;
+  }
   if (z.id === 'win_share') {
     audio.playClick();
-    const ok = platform.shareAppMessage({
-      title: `我在《拉长猫猫》3星铺满了${core.level.title}，快来试试！`
+    platform.reportEvent('win_share_click', { level_id: core.level.id });
+    const ok = platform.shareCanvasSnapshot(canvas, {
+      title: `我在《拉长猫猫》${core.getStarCount()}星铺满了${core.level.title}，快来试试！`
     });
-    if (!ok) ui.showToast('微信小游戏真机可唤起好友转发', 1600);
+    if (!ok) ui.showToast('微信小游戏真机可生成满屏猫猫战绩图分享', 1600);
     return true;
   }
   if (z.id === 'win_next') {
     audio.playClick();
-    if (core.mode === 'daily') enterMainLevel(core.levelIdx);
-    else enterMainLevel((core.levelIdx + 1) % LEVELS.length);
+    const prevId = core.level.id;
+    if (core.mode === 'daily') {
+      enterMainLevel(core.levelIdx);
+    } else {
+      platform.maybeShowInterstitial(prevId);
+      enterMainLevel((core.levelIdx + 1) % LEVELS.length);
+    }
     return true;
   }
   return false;
@@ -180,8 +221,7 @@ wx.onTouchStart((e) => {
   if (!t) return;
   const x = t.clientX, y = t.clientY;
 
-  // 通关波浪演出中点击可快速弹出结算卡
-  if (core.won && !renderer.winModalReady) {
+  if (ui.scene === 'play' && core.won && !renderer.winModalReady) {
     renderer.skipWinWave();
     return;
   }
@@ -191,14 +231,14 @@ wx.onTouchStart((e) => {
     handleZoneAction(z);
     return;
   }
-  if (ui.activeModal) return;
+  if (ui.scene !== 'play' || ui.activeModal) return;
 
   const rc = hitBoard(x, y);
   if (rc) core.pointerDownCell(rc.r, rc.c);
 });
 
 wx.onTouchMove((e) => {
-  if (!core.isDragging || ui.activeModal) return;
+  if (ui.scene !== 'play' || !core.isDragging || ui.activeModal) return;
   const t = e.touches && e.touches[0];
   if (!t) return;
   const rc = hitBoard(t.clientX, t.clientY);
@@ -210,12 +250,15 @@ wx.onTouchEnd(() => {
 });
 
 function loop() {
-  lastLayout = ui.computeLayout(core);
-  ctx.fillStyle = '#f6efe4';
-  ctx.fillRect(0, 0, W, H);
-
-  renderer.renderBoard(ctx, core, lastLayout);
-  ui.render(ctx, core, renderer, audio, LEVELS.length, lastLayout);
+  if (ui.scene === 'home') {
+    ui.renderHome(ctx, core, renderer, audio, LEVELS.length);
+  } else {
+    lastLayout = ui.computeLayout(core);
+    ctx.fillStyle = '#f6efe4';
+    ctx.fillRect(0, 0, W, H);
+    renderer.renderBoard(ctx, core, lastLayout);
+    ui.renderPlay(ctx, core, renderer, audio, LEVELS.length, lastLayout);
+  }
   requestAnimationFrame(loop);
 }
 
