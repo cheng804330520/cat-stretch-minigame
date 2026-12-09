@@ -1,4 +1,4 @@
-// 拉长猫猫 · 微信小游戏原生入口 (v1.2 含极简首屏、每日月历打卡、热梗结算与战绩图分享)
+// 拉长猫猫 · 微信小游戏原生入口 (v1.3 含「我的猫窝」小鱼干装扮、滑溜冰面与猫爪开关门)
 const PlatformAdapter = require('./src/platform');
 const AudioEngine = require('./src/audio');
 const PichattoCore = require('./src/core');
@@ -47,6 +47,21 @@ const core = new PichattoCore(platform, audio, {
       renderer.spawnParticles(hx, hy, 6, 'star');
     }
   },
+  onIceSlide: (nodeIdx) => {
+    renderer.triggerBounce(nodeIdx, 0.18, 200);
+    const p = core.paths[nodeIdx];
+    if (lastLayout && p && p.length) {
+      const [tr, tc] = p[p.length - 1];
+      renderer.spawnParticles(lastLayout.ox + (tc + 0.5) * lastLayout.cell, lastLayout.oy + (tr + 0.5) * lastLayout.cell, 6, 'ice');
+    }
+    ui.showToast('哧溜！在滑溜冰面上一滑到底啦', 1400);
+  },
+  onSwitchOpen: () => {
+    ui.showToast('猫爪开关踩下，围栏门打开啦！', 1600);
+  },
+  onBump: (nodeIdx, reason) => {
+    if (reason === 'gate') ui.showToast('先让猫咪踩住红猫爪开关打开围栏门哦', 1600);
+  },
   onPortalJump: (nodeIdx) => {
     renderer.triggerBounce(nodeIdx, 0.18, 200);
     ui.showToast('钻过猫隧道啦！从出口继续拉', 1600);
@@ -60,7 +75,7 @@ const core = new PichattoCore(platform, audio, {
     ui.prepareWinCard(core);
     renderer.startWinWave(core, lastLayout);
     if (info && info.newlyUnlocked) {
-      ui.showToast('解锁新猫咪啦！去图鉴看看吧', 2000);
+      ui.showToast('解锁新猫咪啦！回猫窝看看吧', 2000);
     }
   }
 });
@@ -82,7 +97,6 @@ function enterDailyLevel() {
   ui.showToast('已进入今日每日挑战', 1500);
 }
 
-// 预加载当前主线关卡，默认先停留在极简首屏
 core.loadLevel(LEVELS[savedIdx], savedIdx, 'main');
 ui.scene = 'home';
 
@@ -100,9 +114,9 @@ function handleZoneAction(z) {
     ui.handleTitleTap();
     return true;
   }
-  if (z.id === 'home_hero_cat') {
+  if (z.id === 'home_cat') {
     audio.playStep(4);
-    ui.cycleHeroCat(core);
+    ui.tapHomeCat(z.payload.breedIdx);
     return true;
   }
   if (z.id === 'home_play') {
@@ -114,6 +128,24 @@ function handleZoneAction(z) {
     audio.playClick();
     ui.activeModal = null;
     ui.scene = 'home';
+    return true;
+  }
+  if (z.id === 'decor') {
+    audio.playClick();
+    ui.activeModal = ui.activeModal === 'decor' ? null : 'decor';
+    return true;
+  }
+  if (z.id === 'decor_action') {
+    const res = core.buyOrToggleDecor(z.payload.id, z.payload.cost);
+    if (!res.ok) {
+      ui.showToast(`还差 ${res.need} 条小鱼干，多过几关就能买啦`, 1600);
+    } else if (res.action === 'bought') {
+      ui.showToast(`已购入并摆放「${z.payload.name}」！`, 1600);
+    } else if (res.action === 'placed') {
+      ui.showToast(`已将「${z.payload.name}」摆回猫窝`, 1300);
+    } else {
+      ui.showToast(`已收起「${z.payload.name}」`, 1300);
+    }
     return true;
   }
   if (z.id === 'sound') {

@@ -1,4 +1,4 @@
-// AudioEngine: 纯 WebAudio 治愈系木琴/马林巴合成音效 + 轻柔八音盒 BGM（零外部音频包体）
+// AudioEngine: 纯 WebAudio 治愈系木琴/马林巴合成音效 + 轻柔八音盒 BGM（v1.3 含滑冰、开关门与购买音效）
 class AudioEngine {
   constructor(platform) {
     this.platform = platform;
@@ -8,9 +8,7 @@ class AudioEngine {
     this.bgmTimer = null;
     this.bgmStep = 0;
 
-    // 温暖 C 大调五声音阶 (C5, D5, E5, G5, A5, C6, D6, E6)
     this.scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
-    // 轻柔治愈八音盒旋律（null 表示休止符）
     this.bgmMelody = [
       392.0, 523.25, 659.25, null,
       587.33, 523.25, 440.0, null,
@@ -20,9 +18,7 @@ class AudioEngine {
   }
 
   _ensureCtx() {
-    if (!this.ctx) {
-      this.ctx = this.platform.createAudioContext();
-    }
+    if (!this.ctx) this.ctx = this.platform.createAudioContext();
     if (this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
       try { this.ctx.resume(); } catch (_) {}
     }
@@ -74,7 +70,6 @@ class AudioEngine {
     } catch (_) {}
   }
 
-  // 每拉长 1 格：温暖马林巴递增爬音 + 轻泛音
   playStep(len) {
     const idx = Math.min(Math.max(0, (len || 2) - 2), this.scale.length - 1);
     const f = this.scale[idx];
@@ -83,12 +78,10 @@ class AudioEngine {
     this.platform.vibrate('light');
   }
 
-  // 回退 / 一键收回：Q 弹下行“啵”声
   playBack() {
     this._tone(360, 235, 0.085, 'sine', 0.10);
   }
 
-  // 单只猫刚好达标：温暖大三和弦 + 轻快尾音
   playNodeComplete() {
     this._tone(523.25, 523.25, 0.14, 'triangle', 0.13, 0);
     this._tone(659.25, 659.25, 0.16, 'triangle', 0.12, 0.045);
@@ -96,27 +89,44 @@ class AudioEngine {
     this.platform.vibrate('medium');
   }
 
-  // 拖拽冲突：低沉短闷响
   playBump() {
     this._tone(165, 110, 0.11, 'triangle', 0.11);
     this.platform.vibrate('light');
   }
 
-  // 睡猫唤醒：清亮双铃音
   playWake() {
     this._tone(659.25, 665, 0.13, 'sine', 0.12, 0);
     this._tone(987.77, 1046.5, 0.22, 'sine', 0.12, 0.09);
     this.platform.vibrate('light');
   }
 
-  // 钻过猫隧道：轻盈上扬滑音“咻~”
   playPortal() {
     this._tone(340, 860, 0.18, 'sine', 0.13, 0);
     this._tone(680, 1046.5, 0.14, 'triangle', 0.07, 0.06);
     this.platform.vibrate('light');
   }
 
-  // 过关欢呼：治愈上行琶音和弦
+  // 滑溜冰面：晶莹清脆上扬滑音
+  playIce() {
+    this._tone(780, 1280, 0.19, 'sine', 0.11, 0);
+    this._tone(1174.66, 1567.98, 0.15, 'triangle', 0.07, 0.05);
+    this.platform.vibrate('light');
+  }
+
+  // 猫爪开关踩下：清脆咔哒 + 解锁音
+  playSwitch() {
+    this._tone(440, 660, 0.09, 'triangle', 0.13, 0);
+    this._tone(880, 1046.5, 0.16, 'sine', 0.11, 0.06);
+    this.platform.vibrate('medium');
+  }
+
+  // 购买摆放家具：轻快奖励叮咚
+  playBuy() {
+    this._tone(587.33, 587.33, 0.12, 'triangle', 0.13, 0);
+    this._tone(880.0, 1174.66, 0.24, 'sine', 0.14, 0.08);
+    this.platform.vibrate('medium');
+  }
+
   playWin() {
     const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
     notes.forEach((f, i) => {
@@ -125,7 +135,6 @@ class AudioEngine {
     this.platform.vibrate('medium');
   }
 
-  // 轻点 UI 按钮
   playClick() {
     this._tone(480, 560, 0.055, 'sine', 0.07);
   }
@@ -136,9 +145,7 @@ class AudioEngine {
       if (!this.enabled || !this.unlocked) return;
       const f = this.bgmMelody[this.bgmStep % this.bgmMelody.length];
       this.bgmStep += 1;
-      if (f) {
-        this._tone(f, f, 0.36, 'sine', 0.022);
-      }
+      if (f) this._tone(f, f, 0.36, 'sine', 0.022);
     }, 540);
   }
 

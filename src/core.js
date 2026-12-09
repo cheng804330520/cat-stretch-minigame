@@ -1,4 +1,4 @@
-// PichattoCore: 零 DOM 依赖纯逻辑核心层（v1.2 含里程碑进度、每日月历打卡存档与埋点钩子）
+// PichattoCore: 零 DOM 依赖纯逻辑核心层（v1.3 含滑溜冰面、猫爪开关门、小鱼干经济与猫窝家具存档）
 const { MILESTONES } = require('./quotes');
 
 class PichattoCore {
@@ -8,7 +8,7 @@ class PichattoCore {
     this.hooks = hooks || {};
     this.level = null;
     this.levelIdx = 0;
-    this.mode = 'main'; // 'main' | 'daily'
+    this.mode = 'main';
     this.dailyDate = '';
     this.paths = [];
     this.lockedNodes = new Set();
@@ -28,6 +28,7 @@ class PichattoCore {
     this.lastErrorTime = 0;
     this.errorNodeIdx = -1;
     this.errorUntil = 0;
+    this.lastEarnedFish = 0;
 
     // 持久化进度
     this.clearedLevels = new Set(platform.getStorage('cat_stretch_cleared', []));
@@ -35,6 +36,13 @@ class PichattoCore {
     this.unlockedBreeds = new Set(platform.getStorage('cat_stretch_breeds', [0, 1, 2]));
     this.dailyStats = platform.getStorage('cat_stretch_daily', { streak: 0, lastDate: '' });
     this.dailyDates = new Set(platform.getStorage('cat_stretch_daily_dates', []));
+
+    // 小鱼干经济与猫窝装扮存档（初始送 15 条小鱼干，过 1 关即可买第一件地毯）
+    const savedFish = platform.getStorage('cat_stretch_fish', 15);
+    this.fishCoins = typeof savedFish === 'number' ? savedFish : 15;
+    this.ownedDecor = new Set(platform.getStorage('cat_stretch_owned_decor', []));
+    this.placedDecor = new Set(platform.getStorage('cat_stretch_placed_decor', []));
+
     this._syncMilestoneBreeds();
   }
 
@@ -52,11 +60,12 @@ class PichattoCore {
     }
   }
 
+  // 修复：只指向真正尚未解锁的下一只新猫
   getNextMilestone() {
     const cleared = this.clearedLevels.size;
     for (let i = 0; i < MILESTONES.length; i++) {
       const m = MILESTONES[i];
-      if (!this.unlockedBreeds.has(m.breedIdx) || cleared < m.count) {
+      if (!this.unlockedBreeds.has(m.breedIdx)) {
         const prevCount = i > 0 ? MILESTONES[i - 1].count : 0;
         const span = Math.max(1, m.count - prevCount);
         const pct = Math.max(0, Math.min(1, (cleared - prevCount) / span));
@@ -64,7 +73,7 @@ class PichattoCore {
           done: false,
           target: m.count,
           current: cleared,
-          remaining: Math.max(0, m.count - cleared),
+          remaining: Math.max(1, m.count - cleared),
           breedIdx: m.breedIdx,
           label: m.label,
           pct
@@ -72,6 +81,29 @@ class PichattoCore {
       }
     }
     return { done: true, target: MILESTONES[MILESTONES.length - 1].count, current: cleared, remaining: 0, breedIdx: 9, label: '全部猫咪', pct: 1 };
+  }
+
+  buyOrToggleDecor(id, cost) {
+    if (this.ownedDecor.has(id)) {
+      if (this.placedDecor.has(id)) this.placedDecor.delete(id);
+      else this.placedDecor.add(id);
+      this.platform.setStorage('cat_stretch_placed_decor', [...this.placedDecor]);
+      if (this.audio) this.audio.playClick();
+      return { ok: true, action: this.placedDecor.has(id) ? 'placed' : 'removed' };
+    }
+    if (this.fishCoins < cost) {
+      if (this.audio) this.audio.playBump();
+      return { ok: false, need: cost - this.fishCoins };
+    }
+    this.fishCoins -= cost;
+    this.ownedDecor.add(id);
+    this.placedDecor.add(id);
+    this.platform.setStorage('cat_stretch_fish', this.fishCoins);
+    this.platform.setStorage('cat_stretch_owned_decor', [...this.ownedDecor]);
+    this.platform.setStorage('cat_stretch_placed_decor', [...this.placedDecor]);
+    if (this.audio) this.audio.playBuy();
+    this.platform.reportEvent('buy_decor', { id, cost });
+    return { ok: true, action: 'bought' };
   }
 
   getLeadBreedIdx() {
@@ -101,6 +133,7 @@ class PichattoCore {
     this.hasMovedInLevel = false;
     this.errorNodeIdx = -1;
     this.errorUntil = 0;
+    this.lastEarnedFish = 0;
     this.platform.reportEvent('level_start', { level_id: lvlObj.id, mode });
     if (this.hooks.onLevelLoaded) this.hooks.onLevelLoaded(lvlObj, idx, mode);
   }
@@ -152,8 +185,28 @@ class PichattoCore {
   clonePaths() { return this.paths.map(p => p.map(([r, c]) => [r, c])); }
   isVoid(r, c) { return (this.level.voids || []).some(([vr, vc]) => vr === r && vc === c); }
   isWall(r, c) { return (this.level.walls || []).some(([wr, wc]) => wr === r && wc === c); }
+  isIce(r, c) { return (this.level.ice || []).some(([ir, ic]) => ir === r && ic === c); }
   isBlockedCell(r, c) { return this.isVoid(r, c) || this.isWall(r, c); }
   getArrow(r, c) { return (this.level.arrows || []).find(a => a.r === r && a.c === c) || null; }
+
+  // 猫爪开关与围栏门状态
+  getSwitchAt(r, c) {
+    return (this.level.switches || []).find(s => s.r === r && s.c === c) || null;
+  }
+
+  getGateSwitch(r, c) {
+    return (this.level.switches || []).find(s => s.gate[0] === r && s.gate[1] === c) || null;
+  }
+
+  isSwitchPressed(sw) {
+    return !!this.getOccupant(sw.r, sw.c);
+  }
+
+  isGateLocked(r, c) {
+    const sw = this.getGateSwitch(r, c);
+    if (!sw) return false;
+    return !this.isSwitchPressed(sw);
+  }
 
   getPortalPartner(r, c) {
     for (const pair of (this.level.portals || [])) {
@@ -217,6 +270,7 @@ class PichattoCore {
   canStepTo(nodeIdx, nr, nc) {
     if (nr < 0 || nr >= this.level.rows || nc < 0 || nc >= this.level.cols) return { ok: false };
     if (this.isBlockedCell(nr, nc)) return { ok: false, bump: true };
+    if (this.isGateLocked(nr, nc)) return { ok: false, bump: true, reason: 'gate' };
     if (this.isSleepyLocked(nodeIdx)) return { ok: false, bump: true };
     const node = this.level.nodes[nodeIdx];
     const path = this.paths[nodeIdx];
@@ -276,15 +330,26 @@ class PichattoCore {
   _trySingleStep(nodeIdx, nr, nc) {
     const path = this.paths[nodeIdx];
     const node = this.level.nodes[nodeIdx];
+    const [prevR, prevC] = path[path.length - 1];
     const res = this.canStepTo(nodeIdx, nr, nc);
     if (!res.ok) return res;
 
     const sleepyBefore = this._snapshotSleepyStates();
+    const swBefore = this.getSwitchAt(nr, nc) ? this.isSwitchPressed(this.getSwitchAt(nr, nc)) : true;
+
     path.push([nr, nc]);
     this.dragChanged = true;
     this.hasMovedInLevel = true;
     if (this.highlightedHintNode === nodeIdx) this.highlightedHintNode = -1;
 
+    // 1. 猫爪开关检测
+    const swHit = this.getSwitchAt(nr, nc);
+    if (swHit && !swBefore) {
+      if (this.audio) this.audio.playSwitch();
+      if (this.hooks.onSwitchOpen) this.hooks.onSwitchOpen(swHit);
+    }
+
+    // 2. 猫隧道检测
     const partner = this.getPortalPartner(nr, nc);
     let jumped = false;
     if (partner && !this.getOccupant(partner[0], partner[1]) && (node.mystery || path.length < node.target)) {
@@ -297,11 +362,35 @@ class PichattoCore {
       this.portalHoldCell = null;
     }
 
+    // 3. 滑溜冰面格：踩上冰面沿当前方向自动连续滑行直到撞障/出界/满格或离开冰面
+    let slid = 0;
+    const dr = nr - prevR, dc = nc - prevC;
+    if (!jumped && Math.abs(dr) + Math.abs(dc) === 1 && this.isIce(nr, nc)) {
+      let curR = nr, curC = nc;
+      while (this.isIce(curR, curC)) {
+        const nextR = curR + dr, nextC = curC + dc;
+        if (!this.canStepTo(nodeIdx, nextR, nextC).ok) break;
+        path.push([nextR, nextC]);
+        slid += 1;
+        curR = nextR;
+        curC = nextC;
+        const swOnIce = this.getSwitchAt(curR, curC);
+        if (swOnIce && this.hooks.onSwitchOpen) {
+          if (this.audio) this.audio.playSwitch();
+          this.hooks.onSwitchOpen(swOnIce);
+        }
+      }
+      if (slid > 0) {
+        if (this.audio) this.audio.playIce();
+        if (this.hooks.onIceSlide) this.hooks.onIceSlide(nodeIdx, slid);
+      }
+    }
+
     const tip = path[path.length - 1];
     if (!node.mystery && path.length === node.target) {
       if (this.audio) this.audio.playNodeComplete();
       if (this.hooks.onNodeComplete) this.hooks.onNodeComplete(nodeIdx, tip[0], tip[1]);
-    } else if (!jumped) {
+    } else if (!jumped && slid === 0 && !(swHit && !swBefore)) {
       if (this.audio) this.audio.playStep(path.length);
       if (this.hooks.onStep) this.hooks.onStep(nodeIdx, path.length);
     }
@@ -367,7 +456,7 @@ class PichattoCore {
       this.errorNodeIdx = nodeIdx;
       this.errorUntil = Date.now() + 420;
       if (this.audio) this.audio.playBump();
-      if (this.hooks.onBump) this.hooks.onBump(nodeIdx, 'blocked');
+      if (this.hooks.onBump) this.hooks.onBump(nodeIdx, res.reason || 'blocked');
     }
   }
 
@@ -518,7 +607,11 @@ class PichattoCore {
       this.unlockedBreeds.add(bIdx);
     });
 
+    // 小鱼干奖励发放
+    let earned = 0;
     if (this.mode === 'main') {
+      const firstClear = !this.clearedLevels.has(this.level.id);
+      earned = firstClear ? (stars === 3 ? 30 : stars === 2 ? 20 : 12) : 5;
       this.clearedLevels.add(this.level.id);
       this.platform.setStorage('cat_stretch_cleared', [...this.clearedLevels]);
       const prev = this.levelStars[this.level.id] || 0;
@@ -528,7 +621,9 @@ class PichattoCore {
       }
     } else if (this.mode === 'daily') {
       const today = this.dailyDate || this.getTodayStr();
-      if (!this.dailyDates.has(today)) {
+      const firstToday = !this.dailyDates.has(today);
+      earned = firstToday ? 50 : 10;
+      if (firstToday) {
         this.dailyDates.add(today);
         this.platform.setStorage('cat_stretch_daily_dates', [...this.dailyDates]);
       }
@@ -539,12 +634,16 @@ class PichattoCore {
       }
     }
 
+    this.lastEarnedFish = earned;
+    this.fishCoins += earned;
+    this.platform.setStorage('cat_stretch_fish', this.fishCoins);
+
     this._syncMilestoneBreeds();
     this.platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
-    this.platform.reportEvent('level_win', { level_id: this.level.id, stars, mode: this.mode });
+    this.platform.reportEvent('level_win', { level_id: this.level.id, stars, mode: this.mode, earned });
 
     const newlyUnlocked = this.unlockedBreeds.size > prevBreedsCount;
-    if (this.hooks.onWin) this.hooks.onWin({ stars, retracts: this.retractCount, mode: this.mode, newlyUnlocked });
+    if (this.hooks.onWin) this.hooks.onWin({ stars, retracts: this.retractCount, mode: this.mode, newlyUnlocked, earned });
   }
 }
 

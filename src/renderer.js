@@ -1,4 +1,4 @@
-// GameRenderer: 纯 Canvas 2D 棋盘、立体材质、猫咪动态、粒子与新手引导渲染器
+// GameRenderer: 纯 Canvas 2D 棋盘、立体材质、滑溜冰面、猫爪开关门、猫咪动态、粒子与新手引导
 // 严格遵守微信小游戏红线：零 DOM、零原生 ctx.roundRect、零系统 Emoji
 
 function roundRectPath(ctx, x, y, w, h, r) {
@@ -38,7 +38,7 @@ class GameRenderer {
     this.sprites = {};
     this._loadSprites();
     this.particles = [];
-    this.nodeBounce = {}; // nodeIdx -> { start, dur, amp }
+    this.nodeBounce = {};
     this.winWaveStart = 0;
     this.winWaveActive = false;
     this.winModalReady = false;
@@ -69,11 +69,13 @@ class GameRenderer {
   }
 
   spawnParticles(x, y, count = 6, kind = 'mixed') {
-    const colors = ['#ff7a8a', '#f5b942', '#ff9f55', '#8b5cf6', '#34d399'];
+    const colors = kind === 'ice'
+      ? ['#38bdf8', '#7dd3fc', '#bae6fd', '#ffffff']
+      : ['#ff7a8a', '#f5b942', '#ff9f55', '#8b5cf6', '#34d399'];
     for (let i = 0; i < count; i++) {
       const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.6;
       const spd = 1.2 + Math.random() * 2.2;
-      const shapes = kind === 'heart' ? ['heart'] : kind === 'star' ? ['star'] : ['heart', 'star', 'fish'];
+      const shapes = kind === 'heart' ? ['heart'] : (kind === 'star' || kind === 'ice') ? ['star'] : ['heart', 'star', 'fish'];
       this.particles.push({
         x, y,
         vx: Math.cos(ang) * spd,
@@ -116,6 +118,8 @@ class GameRenderer {
     if (core.hasMovedInLevel || core.won) return '';
     const lvl = core.level;
     if (lvl.id === 1) return '按住大橘猫顺着格子拖满 4 格，把房间铺满吧';
+    if ((lvl.switches || []).length > 0) return '先让猫咪踩住红猫爪开关，围栏门才会打开放行哦';
+    if ((lvl.ice || []).length > 0) return '蓝色冰面格非常滑！踩上去会沿当前方向一滑到底';
     if ((lvl.portals || []).length > 0 && lvl.nodes.some(n => n.sleepy)) {
       return '拖进紫色猫隧道会从另一头探出，先铺满其他猫就能唤醒睡猫';
     }
@@ -140,7 +144,7 @@ class GameRenderer {
     const room = ROOMS[lvl.roomTheme || 0] || ROOMS[0];
     const { boardX, boardY, boardSize, cell, ox, oy } = layout;
 
-    // 1. 机制首次登场轻提示气泡（棋盘上方）
+    // 1. 机制轻提示气泡
     const hintText = this.getMechanismHint(core);
     if (hintText) {
       const bw = Math.min(layout.W - 28, Math.max(220, hintText.length * 11.5 + 26));
@@ -161,18 +165,14 @@ class GameRenderer {
       ctx.restore();
     }
 
-    // 2. 3D 立体猫窝托盘外框 + 柔和底投影
+    // 2. 3D 立体猫窝托盘外框
     ctx.save();
     ctx.fillStyle = 'rgba(92, 59, 40, 0.12)';
     roundRectPath(ctx, boardX + 2, boardY + 9, boardSize, boardSize, 22);
     ctx.fill();
-
-    // 托盘 6px 底部立体厚度
     ctx.fillStyle = room.rim;
     roundRectPath(ctx, boardX, boardY + 6, boardSize, boardSize, 20);
     ctx.fill();
-
-    // 托盘主面板
     ctx.fillStyle = room.bg;
     roundRectPath(ctx, boardX, boardY, boardSize, boardSize, 20);
     ctx.fill();
@@ -181,7 +181,7 @@ class GameRenderer {
     ctx.stroke();
     ctx.restore();
 
-    // 3. 棋盘格子 + 4 套房间质感纹理 + 毛线球 + 小鱼干箭头 + 死局呼吸闪烁
+    // 3. 格子、房间纹理、滑溜冰面、毛线球、小鱼干箭头
     const deadActive = core.deadIslandCells.size > 0 && now < core.deadIslandUntil;
     const deadPulse = deadActive ? (0.35 + 0.35 * Math.sin(this.tick * 0.25)) : 0;
 
@@ -191,37 +191,37 @@ class GameRenderer {
         const x = ox + c * cell + 3;
         const y = oy + r * cell + 3;
         const s = cell - 6;
+        const rad = Math.min(11, s * 0.18);
+        const iceTile = core.isIce(r, c);
 
         ctx.save();
-        ctx.fillStyle = room.cell;
-        roundRectPath(ctx, x, y, s, s, Math.min(11, s * 0.18));
+        ctx.fillStyle = iceTile ? '#dff4ff' : room.cell;
+        roundRectPath(ctx, x, y, s, s, rad);
         ctx.fill();
 
-        // 房间专属纹理细节
-        this._drawRoomTileDetail(ctx, lvl.roomTheme || 0, x, y, s, r, c, room.grain);
+        if (iceTile) {
+          this._drawIceTileDetail(ctx, x, y, s, rad);
+        } else {
+          this._drawRoomTileDetail(ctx, lvl.roomTheme || 0, x, y, s, r, c, room.grain);
+        }
 
-        ctx.strokeStyle = room.border;
-        ctx.lineWidth = 1.1;
-        roundRectPath(ctx, x, y, s, s, Math.min(11, s * 0.18));
+        ctx.strokeStyle = iceTile ? '#7dd3fc' : room.border;
+        ctx.lineWidth = iceTile ? 1.6 : 1.1;
+        roundRectPath(ctx, x, y, s, s, rad);
         ctx.stroke();
 
-        // 死局孤岛柔和红晕提醒
         if (deadActive && core.deadIslandCells.has(`${r},${c}`)) {
           ctx.fillStyle = `rgba(239, 68, 68, ${deadPulse * 0.42})`;
-          roundRectPath(ctx, x, y, s, s, Math.min(11, s * 0.18));
+          roundRectPath(ctx, x, y, s, s, rad);
           ctx.fill();
         }
         ctx.restore();
 
-        // 毛线球障碍
         if (core.isWall(r, c)) {
           const sp = this.sprites.prop_yarn;
-          if (sp && sp.complete) {
-            ctx.drawImage(sp, x + 2, y + 2, s - 4, s - 4);
-          }
+          if (sp && sp.complete) ctx.drawImage(sp, x + 2, y + 2, s - 4, s - 4);
         }
 
-        // 小鱼干方向格
         const arrow = core.getArrow(r, c);
         if (arrow) {
           const sp = this.sprites.prop_fish;
@@ -236,23 +236,153 @@ class GameRenderer {
       }
     }
 
-    // 4. 猫隧道底层传送门与淡紫色虚线连线
+    // 4. 猫爪开关与围栏门底层连线 + 开关底盘
+    if (lvl.switches && lvl.switches.length > 0) {
+      this._drawSwitchesUnder(ctx, core, lvl.switches, ox, oy, cell);
+    }
+
+    // 5. 猫隧道底层传送门
     if (lvl.portals && lvl.portals.length > 0) {
       this._drawPortals(ctx, lvl.portals, ox, oy, cell);
     }
 
-    // 5. 渲染所有猫咪（阴影 → 身体与花纹 → 背脊高光 → 锚定屁股/尾巴/纸袋 → 领先猫头/前爪/徽章）
+    // 6. 渲染所有猫咪
     lvl.nodes.forEach((n, idx) => {
       this._drawCat(ctx, core, n, idx, ox, oy, cell, now);
     });
 
-    // 6. 第 1 关首步动态猫爪手势引导
+    // 7. 未打开的围栏门栅栏画在最顶层，一目了然不可通行
+    if (lvl.switches && lvl.switches.length > 0) {
+      this._drawLockedGatesOver(ctx, core, lvl.switches, ox, oy, cell);
+    }
+
+    // 8. 第 1 关首步猫爪手势引导
     if (lvl.id === 1 && !core.hasMovedInLevel && !core.won && lvl.nodes.length > 0) {
       this._drawLv1Tutorial(ctx, lvl.nodes[0].sol, ox, oy, cell);
     }
 
-    // 7. 粒子效果（星星 / 爱心 / 小鱼干）
+    // 9. 粒子
     this._updateAndDrawParticles(ctx);
+  }
+
+  _drawIceTileDetail(ctx, x, y, s, rad) {
+    ctx.save();
+    ctx.beginPath();
+    roundRectPath(ctx, x + 1, y + 1, s - 2, s - 2, rad);
+    ctx.clip();
+    // 斜向晶莹高光条
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.18, y + s * 0.45);
+    ctx.lineTo(x + s * 0.45, y + s * 0.18);
+    ctx.moveTo(x + s * 0.48, y + s * 0.82);
+    ctx.lineTo(x + s * 0.82, y + s * 0.48);
+    ctx.stroke();
+
+    // 中心小冰晶星芒
+    const cx = x + s / 2, cy = y + s / 2;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 1.4;
+    const r = s * 0.14;
+    ctx.beginPath();
+    ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+    ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+    ctx.moveTo(cx - r * 0.7, cy - r * 0.7); ctx.lineTo(cx + r * 0.7, cy + r * 0.7);
+    ctx.moveTo(cx + r * 0.7, cy - r * 0.7); ctx.lineTo(cx - r * 0.7, cy + r * 0.7);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawSwitchesUnder(ctx, core, switches, ox, oy, cell) {
+    switches.forEach(sw => {
+      const pressed = core.isSwitchPressed(sw);
+      const sx = ox + (sw.c + 0.5) * cell;
+      const sy = oy + (sw.r + 0.5) * cell;
+      const gx = ox + (sw.gate[1] + 0.5) * cell;
+      const gy = oy + (sw.gate[0] + 0.5) * cell;
+
+      // 开关到围栏门的虚线连线
+      ctx.save();
+      ctx.strokeStyle = pressed ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.38)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(gx, gy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 地板上的猫爪按钮
+      ctx.fillStyle = pressed ? 'rgba(16, 185, 129, 0.22)' : 'rgba(244, 63, 94, 0.18)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, cell * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = pressed ? '#10b981' : '#f43f5e';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 按钮中心矢量小猫爪
+      ctx.fillStyle = pressed ? '#10b981' : '#f43f5e';
+      ctx.beginPath();
+      ctx.arc(sx, sy + 3, cell * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      [[-7, -5], [0, -8], [7, -5]].forEach(([dx, dy]) => {
+        ctx.beginPath();
+        ctx.arc(sx + dx, sy + dy, cell * 0.048, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // 已打开的围栏门绿框提示
+      if (pressed) {
+        const rx = ox + sw.gate[1] * cell + 5;
+        const ry = oy + sw.gate[0] * cell + 5;
+        const rs = cell - 10;
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.65)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        roundRectPath(ctx, rx, ry, rs, rs, 8);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    });
+  }
+
+  _drawLockedGatesOver(ctx, core, switches, ox, oy, cell) {
+    switches.forEach(sw => {
+      if (core.isSwitchPressed(sw)) return;
+      const rx = ox + sw.gate[1] * cell + 5;
+      const ry = oy + sw.gate[0] * cell + 5;
+      const rs = cell - 10;
+      ctx.save();
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+      roundRectPath(ctx, rx, ry, rs, rs, 9);
+      ctx.fill();
+      ctx.strokeStyle = '#e11d48';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // 木质/红白围栏竖杆
+      ctx.strokeStyle = '#be123c';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      for (let i = 1; i <= 3; i++) {
+        const bx = rx + (rs * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(bx, ry + 7);
+        ctx.lineTo(bx, ry + rs - 7);
+        ctx.stroke();
+      }
+      // 横梁
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(rx + 6, ry + rs * 0.35); ctx.lineTo(rx + rs - 6, ry + rs * 0.35);
+      ctx.moveTo(rx + 6, ry + rs * 0.68); ctx.lineTo(rx + rs - 6, ry + rs * 0.68);
+      ctx.stroke();
+      ctx.restore();
+    });
   }
 
   _drawRoomTileDetail(ctx, theme, x, y, s, r, c, grain) {
@@ -260,39 +390,24 @@ class GameRenderer {
     ctx.beginPath();
     roundRectPath(ctx, x + 1, y + 1, s - 2, s - 2, Math.min(10, s * 0.16));
     ctx.clip();
-
     if (theme === 0) {
-      // 木地板：横向木纹拼缝
       ctx.strokeStyle = grain;
       ctx.lineWidth = 1;
       for (let k = 1; k <= 2; k++) {
         const ly = y + (s * k) / 3 + ((r + c) % 2 ? 2 : -2);
-        ctx.beginPath();
-        ctx.moveTo(x + 3, ly);
-        ctx.lineTo(x + s - 3, ly);
-        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x + 3, ly); ctx.lineTo(x + s - 3, ly); ctx.stroke();
       }
     } else if (theme === 1) {
-      // 榻榻米：细密草席横纹
       ctx.strokeStyle = grain;
       ctx.lineWidth = 0.8;
       for (let ly = y + 6; ly < y + s - 4; ly += 6) {
-        ctx.beginPath();
-        ctx.moveTo(x + 3, ly);
-        ctx.lineTo(x + s - 3, ly);
-        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x + 3, ly); ctx.lineTo(x + s - 3, ly); ctx.stroke();
       }
     } else if (theme === 2) {
-      // 小瓷砖：左上高光倒角
       ctx.strokeStyle = grain;
       ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(x + 4, y + s - 6);
-      ctx.lineTo(x + 4, y + 4);
-      ctx.lineTo(x + s - 6, y + 4);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + 4, y + s - 6); ctx.lineTo(x + 4, y + 4); ctx.lineTo(x + s - 6, y + 4); ctx.stroke();
     } else if (theme === 3 && (r * 3 + c) % 4 === 0) {
-      // 小草地：角落极简草叶
       ctx.strokeStyle = grain;
       ctx.lineWidth = 1.4;
       ctx.lineCap = 'round';
@@ -315,13 +430,9 @@ class GameRenderer {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(-len * 0.55, 0);
-    ctx.lineTo(len * 0.55, 0);
-    ctx.moveTo(len * 0.15, -len * 0.42);
-    ctx.lineTo(len * 0.55, 0);
-    ctx.lineTo(len * 0.15, len * 0.42);
+    ctx.moveTo(-len * 0.55, 0); ctx.lineTo(len * 0.55, 0);
+    ctx.moveTo(len * 0.15, -len * 0.42); ctx.lineTo(len * 0.55, 0); ctx.lineTo(len * 0.15, len * 0.42);
     ctx.stroke();
-
     ctx.strokeStyle = '#e06d2c';
     ctx.lineWidth = 2.4;
     ctx.stroke();
@@ -335,43 +446,28 @@ class GameRenderer {
       const bx = ox + (pair.b[1] + 0.5) * cell;
       const by = oy + (pair.b[0] + 0.5) * cell;
 
-      // 淡紫色动态虚线连线
       ctx.save();
       ctx.strokeStyle = 'rgba(139, 92, 246, 0.36)';
       ctx.lineWidth = 2.2;
       ctx.setLineDash([5, 5]);
       ctx.lineDashOffset = -(this.tick * 0.45);
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
       ctx.restore();
 
-      // 两个漩涡隧道口
       [[ax, ay], [bx, by]].forEach(([px, py]) => {
         ctx.save();
         ctx.translate(px, py);
         ctx.fillStyle = 'rgba(139, 92, 246, 0.16)';
-        ctx.beginPath();
-        ctx.arc(0, 0, cell * 0.36, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.beginPath(); ctx.arc(0, 0, cell * 0.36, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#8b5cf6'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(0, 0, cell * 0.33, 0, Math.PI * 2); ctx.stroke();
 
-        ctx.strokeStyle = '#8b5cf6';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.arc(0, 0, cell * 0.33, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // 旋转漩涡线
         ctx.rotate(this.tick * 0.04);
-        ctx.strokeStyle = '#a78bfa';
-        ctx.lineWidth = 1.8;
-        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
         ctx.beginPath();
         for (let t = 0; t < Math.PI * 2.2; t += 0.25) {
           const rad = (t / (Math.PI * 2.2)) * cell * 0.24;
-          const sx = Math.cos(t) * rad;
-          const sy = Math.sin(t) * rad;
+          const sx = Math.cos(t) * rad, sy = Math.sin(t) * rad;
           if (t === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
         }
         ctx.stroke();
@@ -388,12 +484,10 @@ class GameRenderer {
     const isSleepy = core.isSleepyLocked(idx);
     const isHint = core.highlightedHintNode === idx;
 
-    // 1. 分段拆开（遇到猫隧道瞬移点时断开路径，不画跨屏斜线）
     const segments = [];
     let curSeg = [p[0]];
     for (let k = 1; k < p.length; k++) {
-      const prev = p[k - 1];
-      const curr = p[k];
+      const prev = p[k - 1], curr = p[k];
       if (Math.abs(curr[0] - prev[0]) + Math.abs(curr[1] - prev[1]) > 1) {
         segments.push(curSeg);
         curSeg = [curr];
@@ -403,7 +497,6 @@ class GameRenderer {
     }
     segments.push(curSeg);
 
-    // 2. 画猫屁股后的动态摆尾（锚定在起点 path[0]）
     const [sr, sc] = p[0];
     const sx = ox + (sc + 0.5) * cell;
     const sy = oy + (sr + 0.5) * cell;
@@ -411,7 +504,6 @@ class GameRenderer {
       this._drawWaggingTail(ctx, sx, sy, p, cell, breed, idx);
     }
 
-    // 3. 画猫身（接触阴影 → 外描边 → 主体毛色 → 品种花纹 → 背脊高光）
     segments.forEach(seg => {
       if (seg.length < 2) return;
       const trace = (dy = 0) => {
@@ -426,56 +518,42 @@ class GameRenderer {
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-
-      // 接触阴影
       ctx.strokeStyle = 'rgba(74, 46, 27, 0.16)';
       ctx.lineWidth = strokeW + 6;
-      trace(3.5);
-      ctx.stroke();
+      trace(3.5); ctx.stroke();
 
-      // 深色描边
       ctx.strokeStyle = breed.outline;
       ctx.lineWidth = strokeW + 5;
-      trace(0);
-      ctx.stroke();
+      trace(0); ctx.stroke();
 
-      // 主毛色
       ctx.strokeStyle = breed.body;
       ctx.lineWidth = strokeW;
-      trace(0);
-      ctx.stroke();
+      trace(0); ctx.stroke();
 
-      // 品种特色花纹
       if (breed.pattern === 'tabby' || breed.pattern === 'calico') {
         ctx.strokeStyle = breed.dark;
         ctx.lineWidth = strokeW * 0.24;
         ctx.setLineDash(breed.pattern === 'tabby' ? [4, 10] : [8, 14]);
-        trace(0);
-        ctx.stroke();
+        trace(0); ctx.stroke();
         ctx.setLineDash([]);
       } else if (breed.pattern === 'tuxedo') {
         ctx.strokeStyle = '#f8f6f2';
         ctx.lineWidth = strokeW * 0.36;
-        trace(0);
-        ctx.stroke();
+        trace(0); ctx.stroke();
       } else if (breed.pattern === 'straight') {
         ctx.strokeStyle = breed.dark;
         ctx.lineWidth = 3;
         ctx.setLineDash([6, 6]);
-        trace(0);
-        ctx.stroke();
+        trace(0); ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      // 背脊柔和立体高光
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
       ctx.lineWidth = strokeW * 0.18;
-      trace(-strokeW * 0.14);
-      ctx.stroke();
+      trace(-strokeW * 0.14); ctx.stroke();
       ctx.restore();
     });
 
-    // 4. 纸袋神秘猫：纸袋留在起点 path[0]
     if (n.mystery && !core.won) {
       const bag = this.sprites.prop_bag;
       if (bag && bag.complete) {
@@ -484,42 +562,32 @@ class GameRenderer {
       }
     }
 
-    // 5. 领先猫头（path[len - 1]）：含抖动、Q弹缩放、前爪、表情立绘、睡猫Zzz、提示光环、数字角标
     const [hr, hc] = p[p.length - 1];
     let hx = ox + (hc + 0.5) * cell;
     const hy = oy + (hr + 0.5) * cell;
 
-    // 冲突左右轻抖
     if (core.errorNodeIdx === idx && now < core.errorUntil) {
       const t = (core.errorUntil - now) / 420;
       hx += Math.sin(t * Math.PI * 6) * 5.5 * t;
     }
 
-    // Q 弹缩放
     let scale = 1;
     const bInfo = this.nodeBounce[idx];
     if (bInfo) {
       const el = now - bInfo.start;
-      if (el < bInfo.dur) {
-        scale = 1 + Math.sin((el / bInfo.dur) * Math.PI) * bInfo.amp;
-      } else {
-        delete this.nodeBounce[idx];
-      }
+      if (el < bInfo.dur) scale = 1 + Math.sin((el / bInfo.dur) * Math.PI) * bInfo.amp;
+      else delete this.nodeBounce[idx];
     }
 
-    // 免费提示聚光金圈
     if (isHint && !core.won) {
       const haloR = cell * (0.46 + 0.05 * Math.sin(this.tick * 0.16));
       ctx.save();
       ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.arc(hx, hy, haloR, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(hx, hy, haloR, 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
     }
 
-    // 前爪（仅在未跨隧道瞬移时绘制）
     if (p.length >= 2) {
       const [pr, pc] = p[p.length - 2];
       if (Math.abs(hr - pr) + Math.abs(hc - pc) === 1) {
@@ -527,7 +595,6 @@ class GameRenderer {
       }
     }
 
-    // 猫头精灵图
     const showBagOnly = n.mystery && p.length === 1 && !core.won;
     if (!showBagOnly) {
       const expr = (core.won || isComplete) ? 'happy' : (p.length >= 3 ? 'stretch' : 'idle');
@@ -541,12 +608,10 @@ class GameRenderer {
       }
     }
 
-    // 睡猫纯矢量 Zzz 气泡
     if (isSleepy && !core.won) {
       this._drawSleepyZzz(ctx, hx + cell * 0.24, hy - cell * 0.28, cell);
     }
 
-    // 傲娇暹罗直线提示小标
     if (n.straight && p.length === 1 && !core.won) {
       ctx.save();
       ctx.fillStyle = '#5e4334';
@@ -554,29 +619,19 @@ class GameRenderer {
       ctx.fill();
       ctx.strokeStyle = '#fff8ee';
       ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(hx - cell * 0.13, hy - cell * 0.36);
-      ctx.lineTo(hx + cell * 0.13, hy - cell * 0.36);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(hx - cell * 0.13, hy - cell * 0.36); ctx.lineTo(hx + cell * 0.13, hy - cell * 0.36); ctx.stroke();
       ctx.restore();
     }
 
-    // 右下角数字/进度角标（纯矢量对勾，零 Emoji）
     if (!core.won) {
-      const bx = hx + cell * 0.28;
-      const by = hy + cell * 0.28;
-      const br = cell * 0.175;
+      const bx = hx + cell * 0.28, by = hy + cell * 0.28, br = cell * 0.175;
       ctx.save();
       ctx.fillStyle = isSleepy ? '#60a5fa' : (isComplete ? '#10b981' : '#fffdf8');
       ctx.strokeStyle = '#5c3b28';
       ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
       if (isComplete) {
-        // 纯矢量白色对勾
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2.2;
         ctx.lineCap = 'round';
@@ -617,11 +672,7 @@ class GameRenderer {
     ctx.lineCap = 'round';
     ctx.strokeStyle = breed.outline;
     ctx.lineWidth = cell * 0.17 + 3;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.quadraticCurveTo(cx, cy, tx, ty);
-    ctx.stroke();
-
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(cx, cy, tx, ty); ctx.stroke();
     ctx.strokeStyle = breed.dark;
     ctx.lineWidth = cell * 0.14;
     ctx.stroke();
@@ -639,29 +690,22 @@ class GameRenderer {
       ctx.fillStyle = breed.body;
       ctx.strokeStyle = breed.outline;
       ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(px, py, cell * 0.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(px, py, cell * 0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
     ctx.restore();
   }
 
-  _drawSleepyZzz(ctx, x, y, cell) {
+  _drawSleepyZzz(ctx, x, y) {
     const floatY = Math.sin(this.tick * 0.08) * 3;
     ctx.save();
     ctx.strokeStyle = '#3b82f6';
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    // 画两个错落的小 Z
     [[0, 0, 8], [9, -9, 6]].forEach(([dx, dy, s]) => {
       const zx = x + dx, zy = y + dy + floatY;
       ctx.beginPath();
-      ctx.moveTo(zx, zy);
-      ctx.lineTo(zx + s, zy);
-      ctx.lineTo(zx, zy + s);
-      ctx.lineTo(zx + s, zy + s);
+      ctx.moveTo(zx, zy); ctx.lineTo(zx + s, zy); ctx.lineTo(zx, zy + s); ctx.lineTo(zx + s, zy + s);
       ctx.stroke();
     });
     ctx.restore();
@@ -669,7 +713,7 @@ class GameRenderer {
 
   _drawLv1Tutorial(ctx, sol, ox, oy, cell) {
     if (!sol || sol.length < 2) return;
-    const cycle = (this.tick % 96) / 96; // 0..1
+    const cycle = (this.tick % 96) / 96;
     const segFloat = cycle * (sol.length - 1);
     const segIdx = Math.min(sol.length - 2, Math.floor(segFloat));
     const frac = segFloat - segIdx;
@@ -679,7 +723,6 @@ class GameRenderer {
     const py = oy + (r0 + (r1 - r0) * frac + 0.5) * cell;
 
     ctx.save();
-    // 虚线引导轨
     ctx.strokeStyle = 'rgba(234, 138, 62, 0.52)';
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';
@@ -693,21 +736,13 @@ class GameRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // 纯矢量半透明小猫爪滑动图标
     ctx.translate(px, py);
     ctx.fillStyle = 'rgba(255, 252, 245, 0.92)';
     ctx.strokeStyle = '#d97736';
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(0, 4, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    // 三个小肉垫脚趾
+    ctx.beginPath(); ctx.arc(0, 4, 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     [[-9, -8], [0, -12], [9, -8]].forEach(([tx, ty]) => {
-      ctx.beginPath();
-      ctx.arc(tx, ty, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(tx, ty, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
     ctx.restore();
   }
@@ -720,10 +755,7 @@ class GameRenderer {
       pt.vy += 0.06;
       pt.rot += pt.vrot;
       pt.alpha -= pt.decay;
-      if (pt.alpha <= 0) {
-        this.particles.splice(i, 1);
-        continue;
-      }
+      if (pt.alpha <= 0) { this.particles.splice(i, 1); continue; }
       ctx.save();
       ctx.globalAlpha = Math.max(0, pt.alpha);
       ctx.translate(pt.x, pt.y);
@@ -740,17 +772,9 @@ class GameRenderer {
         this._drawStarPath(ctx, 0, 0, pt.size, pt.size * 0.45);
         ctx.fill();
       } else {
-        // 小鱼干形状
         const s = pt.size;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, s * 0.85, s * 0.42, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(-s * 0.7, 0);
-        ctx.lineTo(-s * 1.35, -s * 0.45);
-        ctx.lineTo(-s * 1.35, s * 0.45);
-        ctx.closePath();
-        ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0, 0, s * 0.85, s * 0.42, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(-s * 0.7, 0); ctx.lineTo(-s * 1.35, -s * 0.45); ctx.lineTo(-s * 1.35, s * 0.45); ctx.closePath(); ctx.fill();
       }
       ctx.restore();
     }
@@ -761,8 +785,7 @@ class GameRenderer {
     for (let i = 0; i < 10; i++) {
       const r = i % 2 === 0 ? outerR : innerR;
       const a = (Math.PI / 5) * i - Math.PI / 2;
-      const x = cx + Math.cos(a) * r;
-      const y = cy + Math.sin(a) * r;
+      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.closePath();
