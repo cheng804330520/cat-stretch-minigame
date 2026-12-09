@@ -2,6 +2,6 @@
   "deviceOrientation": "portrait",
   "showStatusBar": false,
   "networkTimeout": {
-    "request": 5000
+    "request": 10000
   }
 }

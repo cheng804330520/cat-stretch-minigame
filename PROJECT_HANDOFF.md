@@ -1,23 +1,22 @@
-# 拉长猫猫（Cat Stretch）· 项目协作与交付规范
+# 拉长猫猫 · 微信小游戏项目交接与协作规范 (PROJECT_HANDOFF.md)
 
-## 一、项目架构
-本项目为**原生微信小游戏（纯 Canvas 2D、零 DOM 依赖）**，并通过外挂式 Web 试玩壳实现 GitHub Pages 线上直接试玩：
+## 1. 工程架构
+- `game.js`：微信小游戏原生入口、主循环与触控分发
+- `src/platform.js`：微信 `wx.*` 桥接层（安全区胶囊、存储、震动、激励视频、分享、WebAudio）
+- `src/audio.js`：纯 WebAudio 治愈系木琴/马林巴合成音效与轻柔八音盒 BGM（零外部音频包体）
+- `src/core.js`：零 DOM 依赖纯逻辑核心（4 章玩法、斜拉吸附容错、睡猫唤醒、猫隧道 `portalHoldCell` 防回弹、孤岛死局检测、二级提示、每日挑战与星级存档）
+- `src/renderer.js`：纯 Canvas 2D 渲染器（4 套房间立体材质、猫咪接触阴影与高光、Q 弹动画、通关波浪粒子演出、第 1 关手势引导与机制轻气泡）
+- `src/ui.js`：纯 Canvas 2D 矢量 UI（顶部胶囊安全区适配、静音键、防跳关锁定、7 连点标题开发者模式、120 关选关、10 品种图鉴、结算弹窗）
+- `src/levels.js`：120 关主线题库（含第 9 关异形猫爪、第 10 关睡猫与猫隧道）
+- `assets/sprites/`：33 张通用透明 PNG 精灵图
+- `index.html` & `wx-shim.js`：纯外挂式 GitHub Pages 浏览器试玩壳（已通过 `project.config.json` 的 `packOptions.ignore` 排除出微信主包）
 
-- `game.js`：微信小游戏主入口、主循环（`requestAnimationFrame`）、触控分发与场景切换。
-- `src/platform.js`：微信 `wx.*` 桥接层（胶囊安全区、本地存储、震动、激励视频广告、转发）。
-- `src/core.js`：纯逻辑核心（4 章 120 关玩法、孤岛死局检测、二级提示、睡猫、猫隧道 `portalHoldCell` 防回弹、每日挑战、图鉴解锁）。
-- `src/renderer.js`：纯 Canvas 2D 棋盘与猫咪渲染器（10 品种花纹、4 套房间主题、纸袋/毛线球/小鱼干/隧道/睡猫）。
-- `src/ui.js`：纯 Canvas 2D UI 与热区管理（顶部安全区 HUD、底部矢量图标栏、120 关选关、10 品种图鉴、每日挑战、过关结算弹窗、Toast）。
-- `src/levels.js`：4 章 120 关题库（含第 9 关异形猫爪、第 10 关睡猫与猫隧道）。
-- `assets/sprites/`：33 张透明 PNG 精灵图（10 品种 × `idle/stretch/happy` + `prop_yarn/prop_fish/prop_bag`）。
-- `index.html` + `wx-shim.js`：**纯外挂式浏览器试玩壳**（已在 `project.config.json` 中排除出微信主包）。
+## 2. 微信小游戏硬红线（零容忍）
+1. `game.js` 与 `src/*.js` 严格零 `document` / `window` / `HTMLElement` 引用。
+2. 禁止使用原生 `ctx.roundRect()`，统一调用 `roundRectPath(ctx, x, y, w, h, r)`。
+3. 禁止在 Canvas 内绘制任何系统 Emoji，全部使用 Canvas 2D 矢量路径或 PNG 素材。
+4. 所有资源路径禁止前导 `/`，统一使用 `assets/sprites/xxx.png`。
+5. 微信主包严格 `< 4MB`（`tools/`、`index.html`、`wx-shim.js`、`README.md`、`PROJECT_HANDOFF.md` 均排除出主包）。
 
-## 二、微信小游戏硬红线（严禁违反）
-1. **零 DOM 依赖**：`game.js` 与 `src/*.js` 中严禁出现 `document`、`window`、`HTMLElement`。
-2. **禁止原生 `ctx.roundRect()`**：统一使用 `src/renderer.js` 导出的手写 `roundRectPath(ctx, x, y, w, h, r)`（基于 `arcTo`）。
-3. **禁止 Canvas 内绘制系统 Emoji**：所有图标统一使用 Canvas 2D 矢量路径或 PNG 素材。
-4. **资源相对路径**：统一使用 `assets/sprites/xxx.png`，禁止前导 `/`。
-5. **主包体积 < 4MB**：`project.config.json` 的 `packOptions.ignore` 必须排除 `tools/`、`index.html`、`wx-shim.js`、`PROJECT_HANDOFF.md`、`README.md`。
-
-## 三、强制交付规则（每次修改必执行）
-> **每次完成代码修改后，必须自动执行 `git add` → `git commit` → `git push` 同步到 GitHub，并在回复末尾固定给出带最新 7 位 commit 短哈希防缓存参数的线上试玩链接：`https://cheng804330520.github.io/cat-stretch-minigame/?v=<short_sha>`，同时附上本次 commit 哈希与核心改动摘要。**
+## 3. 强制交付规则（每次修改必须执行）
+> 每次完成代码修改或应用 drop-in 补丁包后，必须先执行静态红线检查与无头逻辑验证，然后自动执行 `git add` → `git commit` → `git push` 同步到 GitHub，并在回复末尾固定给出带最新 7 位 commit 短哈希防缓存参数的线上试玩链接：`https://cheng804330520.github.io/cat-stretch-minigame/?v=<short_sha>`，同时附上本次 commit 哈希、主包体积与验收结果。

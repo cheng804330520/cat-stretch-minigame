@@ -1,10 +1,13 @@
-// PichattoCore: 零 DOM 依赖纯逻辑核心层（可直接用于微信小游戏 / Cocos / Laya）
+// PichattoCore: 零 DOM 依赖纯逻辑核心层（v1.1 含斜拉吸附容错、睡猫唤醒回调、每日挑战与星级存档）
 class PichattoCore {
-  constructor(platform, hooks) {
+  constructor(platform, audio, hooks) {
     this.platform = platform;
+    this.audio = audio;
     this.hooks = hooks || {};
     this.level = null;
     this.levelIdx = 0;
+    this.mode = 'main'; // 'main' | 'daily'
+    this.dailyDate = '';
     this.paths = [];
     this.lockedNodes = new Set();
     this.history = [];
@@ -19,34 +22,82 @@ class PichattoCore {
     this.deadIslandCells = new Set();
     this.deadIslandUntil = 0;
     this.won = false;
+    this.hasMovedInLevel = false;
     this.lastErrorTime = 0;
     this.errorNodeIdx = -1;
     this.errorUntil = 0;
+
+    // 持久化进度
     this.clearedLevels = new Set(platform.getStorage('cat_stretch_cleared', []));
     this.levelStars = platform.getStorage('cat_stretch_stars', {});
-    this.unlockedBreeds = new Set(platform.getStorage('cat_stretch_breeds', ['cat_orange']));
-    this.dailyState = platform.getStorage('cat_stretch_daily', {
-      lastDate: '',
-      streak: 0,
-      completedDates: []
-    });
-    this.isDailyMode = false;
+    this.unlockedBreeds = new Set(platform.getStorage('cat_stretch_breeds', [0, 1, 2]));
+    this.dailyStats = platform.getStorage('cat_stretch_daily', { streak: 0, lastDate: '' });
   }
 
-  loadLevel(lvlObj, idx = 0) {
+  loadLevel(lvlObj, idx = 0, mode = 'main', dailyDate = '') {
     this.level = lvlObj;
     this.levelIdx = idx;
+    this.mode = mode;
+    this.dailyDate = dailyDate;
     this.paths = lvlObj.nodes.map(n => [[n.r, n.c]]);
     this.lockedNodes = new Set();
     this.history = [];
     this.activeNode = -1;
     this.isDragging = false;
+    this.dragSnapshot = null;
+    this.dragChanged = false;
+    this.portalHoldCell = null;
     this.retractCount = 0;
     this.highlightedHintNode = -1;
     this.deadIslandCells.clear();
     this.deadIslandUntil = 0;
     this.won = false;
-    if (this.hooks.onLevelLoaded) this.hooks.onLevelLoaded(lvlObj, idx);
+    this.hasMovedInLevel = false;
+    this.errorNodeIdx = -1;
+    this.errorUntil = 0;
+    if (this.hooks.onLevelLoaded) this.hooks.onLevelLoaded(lvlObj, idx, mode);
+  }
+
+  isLevelUnlocked(idx, devMode = false) {
+    if (devMode) return true;
+    // 默认开放前 10 关方便体验各机制，之后逐关解锁
+    if (idx < 10) return true;
+    return this.clearedLevels.has(idx) || this.clearedLevels.has(idx + 1);
+  }
+
+  canGoNext(idx, totalLevels, devMode = false) {
+    if (this.mode !== 'main') return true;
+    if (devMode) return true;
+    if (idx + 1 >= totalLevels) return false;
+    return this.clearedLevels.has(this.level.id) || this.clearedLevels.has(idx + 2);
+  }
+
+  getTodayStr() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  // 根据日期种子从高阶题库确定性生成每日挑战关
+  buildDailyLevel(levels, dateStr) {
+    const str = dateStr || this.getTodayStr();
+    let hash = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const pool = levels.filter(l => l.rows >= 6);
+    const pick = pool[Math.abs(hash) % pool.length] || levels[levels.length - 1];
+    return {
+      ...pick,
+      id: -1,
+      roomTheme: 3,
+      title: `每日挑战 · ${str}`,
+      tag: `连胜 ${this.dailyStats.streak || 0} 天`,
+      diary: '“今天的猫窝挑战格外烧脑，但还是被你稳稳拿捏啦！”'
+    };
   }
 
   clonePaths() { return this.paths.map(p => p.map(([r, c]) => [r, c])); }
@@ -66,13 +117,25 @@ class PichattoCore {
   isSleepyLocked(nodeIdx) {
     const node = this.level.nodes[nodeIdx];
     if (!node.sleepy) return false;
-    // Wakes up only when every other non-sleepy cat has reached its target length!
     for (let i = 0; i < this.level.nodes.length; i++) {
       if (i === nodeIdx) continue;
       const other = this.level.nodes[i];
       if (!other.mystery && this.paths[i].length !== other.target) return true;
     }
     return false;
+  }
+
+  _snapshotSleepyStates() {
+    return this.level.nodes.map((n, i) => (n.sleepy ? this.isSleepyLocked(i) : false));
+  }
+
+  _checkSleepyWakes(beforeStates) {
+    for (let i = 0; i < this.level.nodes.length; i++) {
+      if (beforeStates[i] && !this.isSleepyLocked(i)) {
+        if (this.audio) this.audio.playWake();
+        if (this.hooks.onSleepyWake) this.hooks.onSleepyWake(i);
+      }
+    }
   }
 
   getOccupant(r, c) {
@@ -133,7 +196,8 @@ class PichattoCore {
     if (this.isSleepyLocked(occ.nodeIdx)) {
       this.errorNodeIdx = occ.nodeIdx;
       this.errorUntil = Date.now() + 420;
-      this.platform.sfxBump();
+      if (this.audio) this.audio.playBump();
+      if (this.hooks.onBump) this.hooks.onBump(occ.nodeIdx, 'sleepy');
       return;
     }
     this.dragSnapshot = this.clonePaths();
@@ -147,15 +211,55 @@ class PichattoCore {
       this.paths[occ.nodeIdx] = [[path[0][0], path[0][1]]];
       this.dragChanged = true;
       this.retractCount += 1;
-      this.platform.sfxBack();
+      if (this.audio) this.audio.playBack();
+      if (this.hooks.onBack) this.hooks.onBack(occ.nodeIdx);
       return;
     }
     if (occ.stepIdx < path.length - 1) {
       this.paths[occ.nodeIdx] = path.slice(0, occ.stepIdx + 1);
       this.dragChanged = true;
       this.retractCount += 1;
-      this.platform.sfxBack();
+      if (this.audio) this.audio.playBack();
+      if (this.hooks.onBack) this.hooks.onBack(occ.nodeIdx);
     }
+  }
+
+  _trySingleStep(nodeIdx, nr, nc) {
+    const path = this.paths[nodeIdx];
+    const node = this.level.nodes[nodeIdx];
+    const res = this.canStepTo(nodeIdx, nr, nc);
+    if (!res.ok) return res;
+
+    const sleepyBefore = this._snapshotSleepyStates();
+    path.push([nr, nc]);
+    this.dragChanged = true;
+    this.hasMovedInLevel = true;
+    if (this.highlightedHintNode === nodeIdx) this.highlightedHintNode = -1;
+
+    const partner = this.getPortalPartner(nr, nc);
+    let jumped = false;
+    if (partner && !this.getOccupant(partner[0], partner[1]) && (node.mystery || path.length < node.target)) {
+      path.push([partner[0], partner[1]]);
+      this.portalHoldCell = [nr, nc];
+      jumped = true;
+      if (this.audio) this.audio.playPortal();
+      if (this.hooks.onPortalJump) this.hooks.onPortalJump(nodeIdx, partner);
+    } else {
+      this.portalHoldCell = null;
+    }
+
+    const tip = path[path.length - 1];
+    if (!node.mystery && path.length === node.target) {
+      if (this.audio) this.audio.playNodeComplete();
+      if (this.hooks.onNodeComplete) this.hooks.onNodeComplete(nodeIdx, tip[0], tip[1]);
+    } else if (!jumped) {
+      if (this.audio) this.audio.playStep(path.length);
+      if (this.hooks.onStep) this.hooks.onStep(nodeIdx, path.length);
+    }
+
+    this._checkSleepyWakes(sleepyBefore);
+    if (this._checkWin()) this._triggerWin();
+    return { ok: true };
   }
 
   pointerMoveCell(nr, nc) {
@@ -166,8 +270,19 @@ class PichattoCore {
     const [lr, lc] = path[len - 1];
     if (nr === lr && nc === lc) return;
 
+    // 隧道入口停留保护
     if (this.portalHoldCell && this.portalHoldCell[0] === nr && this.portalHoldCell[1] === nc) return;
-    if (this.portalHoldCell && len >= 3 && path[len - 3][0] === nr && path[len - 3][1] === nc) { path.pop(); path.pop(); this.portalHoldCell = null; this.dragChanged = true; this.platform.sfxBack(); return; }
+    if (this.portalHoldCell && len >= 3 && path[len - 3][0] === nr && path[len - 3][1] === nc) {
+      path.pop();
+      path.pop();
+      this.portalHoldCell = null;
+      this.dragChanged = true;
+      if (this.audio) this.audio.playBack();
+      if (this.hooks.onBack) this.hooks.onBack(nodeIdx);
+      return;
+    }
+
+    // 正常回退一格（若刚跨过隧道则成对收回）
     if (len >= 2 && path[len - 2][0] === nr && path[len - 2][1] === nc) {
       const popped = path.pop();
       const nt = path[path.length - 1];
@@ -175,32 +290,39 @@ class PichattoCore {
       if (pp && pp[0] === popped[0] && pp[1] === popped[1] && path.length >= 2) path.pop();
       this.portalHoldCell = null;
       this.dragChanged = true;
-      this.platform.sfxBack();
+      if (this.audio) this.audio.playBack();
+      if (this.hooks.onBack) this.hooks.onBack(nodeIdx);
       return;
     }
 
-    // Auto-jump through cat tunnel portal if stepping onto portal A and dragging near portal B
-    const res = this.canStepTo(nodeIdx, nr, nc);
-    if (res.ok) {
-      path.push([nr, nc]);
-      this.dragChanged = true;
-      if (this.highlightedHintNode === nodeIdx) this.highlightedHintNode = -1;
-      // If stepped onto a portal cell and its partner is free & budget allows, auto-emerge!
-      const partner = this.getPortalPartner(nr, nc);
-      const node = this.level.nodes[nodeIdx];
-      if (partner && !this.getOccupant(partner[0], partner[1]) && (node.mystery || path.length < node.target)) {
-        path.push([partner[0], partner[1]]);
-        this.portalHoldCell = [nr, nc];
-        if (this.hooks.onPortalJump) this.hooks.onPortalJump(nodeIdx, [nr, nc], partner);
-      } else { this.portalHoldCell = null; }
-      if (!node.mystery && path.length === node.target) this.platform.sfxCompleteNode();
-      else this.platform.sfxStep(path.length);
-      if (this._checkWin()) this._triggerWin();
-    } else if (res.bump && Date.now() - this.lastErrorTime > 360) {
+    // 斜向拖拽自动吸附容错：对角相邻格尝试通过合法正交过渡格拐弯
+    const dr = nr - lr, dc = nc - lc;
+    if (Math.abs(dr) === 1 && Math.abs(dc) === 1) {
+      const candidates = [[lr, nc], [nr, lc]];
+      // 优先选择能沿用上一步方向或可继续通往目标的过渡格
+      const validBridges = candidates.filter(([br, bc]) => this.canStepTo(nodeIdx, br, bc).ok);
+      if (validBridges.length > 0) {
+        let chosen = validBridges[0];
+        if (validBridges.length === 2 && len >= 2) {
+          const prevDr = lr - path[len - 2][0], prevDc = lc - path[len - 2][1];
+          const sameDir = validBridges.find(([br, bc]) => (br - lr) === prevDr && (bc - lc) === prevDc);
+          if (sameDir) chosen = sameDir;
+        }
+        const s1 = this._trySingleStep(nodeIdx, chosen[0], chosen[1]);
+        if (s1.ok && !this.won && !this.portalHoldCell) {
+          this._trySingleStep(nodeIdx, nr, nc);
+        }
+        return;
+      }
+    }
+
+    const res = this._trySingleStep(nodeIdx, nr, nc);
+    if (!res.ok && res.bump && Date.now() - this.lastErrorTime > 360) {
       this.lastErrorTime = Date.now();
       this.errorNodeIdx = nodeIdx;
       this.errorUntil = Date.now() + 420;
-      this.platform.sfxBump();
+      if (this.audio) this.audio.playBump();
+      if (this.hooks.onBump) this.hooks.onBump(nodeIdx, 'blocked');
     }
   }
 
@@ -233,7 +355,7 @@ class PichattoCore {
     });
 
     const vis = Array.from({ length: R }, () => Array(C).fill(false));
-    const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+    const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
     const dead = new Set();
     for (let r = 0; r < R; r++) {
       for (let c = 0; c < C; c++) {
@@ -246,7 +368,9 @@ class PichattoCore {
           for (const [dr, dc] of dirs) {
             const nr = cr + dr, nc = cc + dc;
             if (nr >= 0 && nr < R && nc >= 0 && nc < C && !occ[nr][nc] && !vis[nr][nc]) {
-              vis[nr][nc] = true; set.add(`${nr},${nc}`); q.push([nr, nc]);
+              vis[nr][nc] = true;
+              set.add(`${nr},${nc}`);
+              q.push([nr, nc]);
             }
           }
         }
@@ -262,14 +386,16 @@ class PichattoCore {
   }
 
   undo() {
-    if (this.won || !this.history.length) return;
+    if (this.won || !this.history.length) return false;
     this.paths = this.history.pop();
     this.retractCount += 1;
     this.deadIslandCells.clear();
-    this.platform.sfxBack();
+    if (this.audio) this.audio.playBack();
+    return true;
   }
 
   reset() {
+    if (this.won) return false;
     this.history.push(this.clonePaths());
     this.paths = this.level.nodes.map((n, idx) =>
       this.lockedNodes.has(idx) ? n.sol.map(([r, c]) => [r, c]) : [[n.r, n.c]]
@@ -277,8 +403,9 @@ class PichattoCore {
     this.retractCount += 1;
     this.highlightedHintNode = -1;
     this.deadIslandCells.clear();
-    this.won = false;
-    this.platform.sfxBack();
+    this.portalHoldCell = null;
+    if (this.audio) this.audio.playBack();
+    return true;
   }
 
   triggerHint() {
@@ -294,12 +421,13 @@ class PichattoCore {
       if (this.freeHintsLeft > 0) {
         this.freeHintsLeft -= 1;
         this.highlightedHintNode = targetIdx;
-        this.platform.sfxStep(5);
+        if (this.audio) this.audio.playStep(5);
         return;
       }
     }
     this.platform.showRewardedVideoAd((ok) => {
       if (!ok) return;
+      const sleepyBefore = this._snapshotSleepyStates();
       const solSet = new Set(this.level.nodes[targetIdx].sol.map(([r, c]) => `${r},${c}`));
       this.history.push(this.clonePaths());
       for (let i = 0; i < this.level.nodes.length; i++) {
@@ -311,7 +439,11 @@ class PichattoCore {
       this.paths[targetIdx] = this.level.nodes[targetIdx].sol.map(([r, c]) => [r, c]);
       this.lockedNodes.add(targetIdx);
       this.highlightedHintNode = -1;
-      this.platform.sfxCompleteNode();
+      this.hasMovedInLevel = true;
+      const tip = this.paths[targetIdx][this.paths[targetIdx].length - 1];
+      if (this.audio) this.audio.playNodeComplete();
+      if (this.hooks.onNodeComplete) this.hooks.onNodeComplete(targetIdx, tip[0], tip[1]);
+      this._checkSleepyWakes(sleepyBefore);
       if (this._checkWin()) this._triggerWin();
     });
   }
@@ -332,22 +464,17 @@ class PichattoCore {
     this.won = true;
     this.isDragging = false;
     this.activeNode = -1;
-    this.platform.sfxWin();
-
     const stars = this.getStarCount();
-    const BREED_IDS = [
-      'cat_orange', 'cat_calico', 'cat_ragdoll', 'cat_british', 'cat_tuxedo',
-      'cat_silver', 'cat_black', 'cat_golden', 'cat_fold', 'cat_siamese'
-    ];
-    (this.level.nodes || []).forEach((n, idx) => {
-      const bId = n.straight ? BREED_IDS[9] : BREED_IDS[(idx + (this.level.breedOffset || 0)) % 9];
-      this.unlockedBreeds.add(bId);
+    if (this.audio) this.audio.playWin();
+
+    // 解锁本关出场猫咪品种
+    this.level.nodes.forEach((n, idx) => {
+      const bIdx = n.straight ? 9 : ((idx + (this.level.breedOffset || 0)) % 9);
+      this.unlockedBreeds.add(bIdx);
     });
     this.platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
 
-    if (this.isDailyMode) {
-      this.markDailyCompleted();
-    } else {
+    if (this.mode === 'main') {
       this.clearedLevels.add(this.level.id);
       this.platform.setStorage('cat_stretch_cleared', [...this.clearedLevels]);
       const prev = this.levelStars[this.level.id] || 0;
@@ -355,77 +482,16 @@ class PichattoCore {
         this.levelStars[this.level.id] = stars;
         this.platform.setStorage('cat_stretch_stars', this.levelStars);
       }
+    } else if (this.mode === 'daily') {
+      const today = this.dailyDate || this.getTodayStr();
+      if (this.dailyStats.lastDate !== today) {
+        this.dailyStats.streak = (this.dailyStats.streak || 0) + 1;
+        this.dailyStats.lastDate = today;
+        this.platform.setStorage('cat_stretch_daily', this.dailyStats);
+      }
     }
 
-    if (this.hooks.onWin) {
-      this.hooks.onWin({
-        stars,
-        retracts: this.retractCount,
-        isDaily: this.isDailyMode,
-        dailyStreak: this.dailyState.streak
-      });
-    }
-  }
-
-  getLevelStars(levelId) {
-    return this.levelStars[levelId] || 0;
-  }
-
-  getUnlockedCount(totalLevels) {
-    let maxCleared = 0;
-    this.clearedLevels.forEach((id) => {
-      if (typeof id === 'number' && id > maxCleared) maxCleared = id;
-    });
-    return Math.min(totalLevels, Math.max(10, maxCleared + 1));
-  }
-
-  getDailyDateStr(dateObj) {
-    const d = dateObj || new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
-
-  getDailyChallengeLevel(levels, dateStr) {
-    const key = dateStr || this.getDailyDateStr();
-    let hash = 2166136261;
-    for (let i = 0; i < key.length; i++) {
-      hash ^= key.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    const idx = Math.abs(hash) % levels.length;
-    const base = levels[idx];
-    return Object.assign({}, base, {
-      id: `daily_${key}`,
-      title: `每日挑战 · ${key}`,
-      isDaily: true,
-      dailyDate: key
-    });
-  }
-
-  isDailyCompletedToday() {
-    const today = this.getDailyDateStr();
-    return (this.dailyState.completedDates || []).includes(today);
-  }
-
-  markDailyCompleted() {
-    const today = this.getDailyDateStr();
-    const list = this.dailyState.completedDates || [];
-    if (!list.includes(today)) {
-      const yesterday = new Date();
-      yesterday.setDate(yesterday.getDate() - 1);
-      const yStr = this.getDailyDateStr(yesterday);
-      const nextStreak = this.dailyState.lastDate === yStr ? (this.dailyState.streak || 0) + 1 : 1;
-      list.push(today);
-      if (list.length > 60) list.shift();
-      this.dailyState = {
-        lastDate: today,
-        streak: nextStreak,
-        completedDates: list
-      };
-      this.platform.setStorage('cat_stretch_daily', this.dailyState);
-    }
+    if (this.hooks.onWin) this.hooks.onWin({ stars, retracts: this.retractCount, mode: this.mode });
   }
 }
 

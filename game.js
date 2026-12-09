@@ -1,139 +1,222 @@
-// game.js: 拉长猫猫 · 微信小游戏原生主入口（零 DOM、零 roundRect、零系统 Emoji）
+// 拉长猫猫 · 微信小游戏原生入口 (v1.1 零 DOM、零 roundRect、零 Emoji)
 const PlatformAdapter = require('./src/platform');
+const AudioEngine = require('./src/audio');
 const PichattoCore = require('./src/core');
+const { GameRenderer } = require('./src/renderer');
+const GameUI = require('./src/ui');
 const LEVELS = require('./src/levels');
-const { BoardRenderer, BREEDS } = require('./src/renderer');
-const UIManager = require('./src/ui');
 
 const platform = new PlatformAdapter();
-const safeLayout = platform.getSafeLayout();
-const { W, H, DPR } = safeLayout;
+const audio = new AudioEngine(platform);
+const sys = platform.getSystemInfo();
+const menuRect = platform.getMenuButtonRect();
+const W = sys.windowWidth;
+const H = sys.windowHeight;
+const DPR = Math.min(sys.pixelRatio || 2, 2);
 
-const canvas = wx.createCanvas();
-canvas.width = Math.round(W * DPR);
-canvas.height = Math.round(H * DPR);
+const canvas = platform.createCanvas();
+canvas.width = W * DPR;
+canvas.height = H * DPR;
 const ctx = canvas.getContext('2d');
 ctx.scale(DPR, DPR);
 
-// 预加载 33 张透明 PNG 精灵图（严格相对路径，无前导 /）
-const SPRITES = {};
-BREEDS.forEach((b) => {
-  ['idle', 'stretch', 'happy'].forEach((expr) => {
-    SPRITES[`${b.id}_${expr}`] = platform.createImage(`assets/sprites/${b.id}_${expr}.png`);
-  });
-});
-['prop_yarn', 'prop_fish', 'prop_bag'].forEach((k) => {
-  SPRITES[k] = platform.createImage(`assets/sprites/${k}.png`);
-});
+const renderer = new GameRenderer(platform);
+const ui = new GameUI(W, H, menuRect, sys.safeBottom);
 
-let currentIdx = platform.getStorage('cat_stretch_current_idx', 0);
-if (typeof currentIdx !== 'number' || currentIdx < 0 || currentIdx >= LEVELS.length) {
-  currentIdx = 0;
-}
+let savedIdx = platform.getStorage('cat_stretch_current_idx', 0);
+if (typeof savedIdx !== 'number' || savedIdx < 0 || savedIdx >= LEVELS.length) savedIdx = 0;
 
-const renderer = new BoardRenderer(SPRITES);
-let ui = null;
+let lastLayout = null;
 
-const core = new PichattoCore(platform, {
-  onPortalJump: () => {
-    if (ui) ui.showToast('钻过猫隧道啦！', 1400);
+const core = new PichattoCore(platform, audio, {
+  onLevelLoaded: () => {
+    renderer.resetEffects();
+    lastLayout = ui.computeLayout(core);
   },
-  onWin: (info) => {
-    if (ui) ui.openModal('win', info);
+  onStep: (nodeIdx) => {
+    renderer.triggerBounce(nodeIdx, 0.12, 130);
+  },
+  onBack: (nodeIdx) => {
+    renderer.triggerBounce(nodeIdx, 0.08, 110);
+  },
+  onNodeComplete: (nodeIdx, r, c) => {
+    renderer.triggerBounce(nodeIdx, 0.2, 230);
+    if (lastLayout) {
+      const hx = lastLayout.ox + (c + 0.5) * lastLayout.cell;
+      const hy = lastLayout.oy + (r + 0.5) * lastLayout.cell;
+      renderer.spawnParticles(hx, hy, 6, 'star');
+    }
+  },
+  onPortalJump: (nodeIdx) => {
+    renderer.triggerBounce(nodeIdx, 0.18, 200);
+    ui.showToast('钻过猫隧道啦！从出口继续拉', 1600);
+  },
+  onSleepyWake: (nodeIdx) => {
+    renderer.triggerBounce(nodeIdx, 0.22, 260);
+    ui.showToast('睡猫被吵醒啦，快帮它伸懒腰！', 1800);
+  },
+  onWin: () => {
+    lastLayout = ui.computeLayout(core);
+    renderer.startWinWave(core, lastLayout);
   }
 });
 
-function loadCampaignLevel(idx) {
-  currentIdx = ((idx % LEVELS.length) + LEVELS.length) % LEVELS.length;
-  core.isDailyMode = false;
-  core.loadLevel(LEVELS[currentIdx], currentIdx);
-  platform.setStorage('cat_stretch_current_idx', currentIdx);
+function enterMainLevel(idx) {
+  const safe = Math.max(0, Math.min(LEVELS.length - 1, idx));
+  platform.setStorage('cat_stretch_current_idx', safe);
+  core.loadLevel(LEVELS[safe], safe, 'main');
 }
 
-function loadDailyChallenge() {
-  const dailyLvl = core.getDailyChallengeLevel(LEVELS);
-  core.isDailyMode = true;
-  core.loadLevel(dailyLvl, -1);
-  if (ui) {
-    const streak = core.dailyState.streak || 0;
-    ui.showToast(streak > 0 ? `今日挑战 · 已连胜 ${streak} 天` : '已进入今日每日挑战', 1600);
-  }
+function enterDailyLevel() {
+  const today = core.getTodayStr();
+  const dailyLvl = core.buildDailyLevel(LEVELS, today);
+  core.loadLevel(dailyLvl, core.levelIdx, 'daily', today);
+  ui.showToast('已进入今日每日挑战', 1500);
 }
 
-ui = new UIManager(safeLayout, SPRITES, {
-  onSelectLevel: (idx) => loadCampaignLevel(idx),
-  onNextLevel: () => {
-    if (core.isDailyMode) {
-      loadCampaignLevel(currentIdx);
-    } else {
-      loadCampaignLevel(currentIdx + 1);
-    }
-  },
-  onToggleDaily: () => {
-    if (core.isDailyMode) {
-      loadCampaignLevel(currentIdx);
-    } else {
-      loadDailyChallenge();
-    }
-  },
-  onHint: () => {
-    const hadHighlight = core.highlightedHintNode !== -1;
-    core.triggerHint();
-    if (!hadHighlight && core.highlightedHintNode !== -1) {
-      ui.showToast('已高亮关键猫咪，再点一次自动填满', 1800);
-    }
-  },
-  onShare: () => {
-    const lvl = core.level;
-    const shared = platform.shareAppMessage({
-      title: `我在《拉长猫猫》${lvl ? lvl.title : ''}拿了 ${core.getStarCount()} 星，快来一起吸猫！`,
-      imageUrl: 'assets/sprites/cat_orange_happy.png'
-    });
-    if (!shared) ui.showToast('已触发微信好友转发', 1400);
-  }
-});
+enterMainLevel(savedIdx);
 
-loadCampaignLevel(currentIdx);
-
-function hitBoard(clientX, clientY) {
-  if (!core.level) return null;
-  const { cell, ox, oy } = renderer.getGeo(core.level, ui.boardRect);
-  const c = Math.floor((clientX - ox) / cell);
-  const r = Math.floor((clientY - oy) / cell);
+function hitBoard(x, y) {
+  const g = lastLayout || ui.computeLayout(core);
+  const c = Math.floor((x - g.ox) / g.cell);
+  const r = Math.floor((y - g.oy) / g.cell);
   if (r < 0 || r >= core.level.rows || c < 0 || c >= core.level.cols) return null;
   return { r, c };
 }
 
+function handleZoneAction(z) {
+  if (!z) return false;
+  if (z.id === 'title') {
+    ui.handleTitleTap();
+    return true;
+  }
+  if (z.id === 'sound') {
+    const on = audio.toggle();
+    ui.showToast(on ? '音效与轻音乐已开启' : '已切换为静音模式', 1300);
+    return true;
+  }
+  if (z.id === 'levels') {
+    audio.playClick();
+    ui.selectedChapter = Math.floor(core.levelIdx / 30);
+    ui.activeModal = ui.activeModal === 'levels' ? null : 'levels';
+    return true;
+  }
+  if (z.id === 'dex') {
+    audio.playClick();
+    ui.activeModal = ui.activeModal === 'dex' ? null : 'dex';
+    return true;
+  }
+  if (z.id === 'daily') {
+    audio.playClick();
+    ui.activeModal = null;
+    if (core.mode === 'daily') enterMainLevel(core.levelIdx);
+    else enterDailyLevel();
+    return true;
+  }
+  if (z.id === 'modal_close' || z.id === 'modal_bg') {
+    audio.playClick();
+    ui.activeModal = null;
+    return true;
+  }
+  if (z.id === 'modal_card') return true;
+  if (z.id === 'chapter_tab') {
+    audio.playClick();
+    ui.selectedChapter = z.payload.chapter;
+    return true;
+  }
+  if (z.id === 'pick_level') {
+    audio.playClick();
+    ui.activeModal = null;
+    enterMainLevel(z.payload.idx);
+    return true;
+  }
+  if (z.id === 'undo') {
+    if (!core.undo() && !core.won) ui.showToast('还没有可以撤销的步骤', 1200);
+    return true;
+  }
+  if (z.id === 'reset') {
+    core.reset();
+    return true;
+  }
+  if (z.id === 'hint') {
+    core.triggerHint();
+    return true;
+  }
+  if (z.id === 'next') {
+    if (core.mode === 'daily') {
+      audio.playClick();
+      enterMainLevel(core.levelIdx);
+      return true;
+    }
+    if (z.payload && z.payload.disabled) {
+      audio.playBump();
+      ui.showToast('先铺满当前房间吧', 1400);
+      return true;
+    }
+    audio.playClick();
+    enterMainLevel((core.levelIdx + 1) % LEVELS.length);
+    return true;
+  }
+  if (z.id === 'win_share') {
+    audio.playClick();
+    const ok = platform.shareAppMessage({
+      title: `我在《拉长猫猫》3星铺满了${core.level.title}，快来试试！`
+    });
+    if (!ok) ui.showToast('微信小游戏真机可唤起好友转发', 1600);
+    return true;
+  }
+  if (z.id === 'win_next') {
+    audio.playClick();
+    if (core.mode === 'daily') enterMainLevel(core.levelIdx);
+    else enterMainLevel((core.levelIdx + 1) % LEVELS.length);
+    return true;
+  }
+  return false;
+}
+
 wx.onTouchStart((e) => {
-  const t = e && e.touches && e.touches[0];
+  audio.unlock();
+  const t = e.touches && e.touches[0];
   if (!t) return;
-  if (ui.handleTap(t.clientX, t.clientY)) return;
-  if (ui.modal || core.won) return;
-  const rc = hitBoard(t.clientX, t.clientY);
+  const x = t.clientX, y = t.clientY;
+
+  // 通关波浪演出中点击可快速弹出结算卡
+  if (core.won && !renderer.winModalReady) {
+    renderer.skipWinWave();
+    return;
+  }
+
+  const z = ui.hitTest(x, y);
+  if (z) {
+    handleZoneAction(z);
+    return;
+  }
+  if (ui.activeModal) return;
+
+  const rc = hitBoard(x, y);
   if (rc) core.pointerDownCell(rc.r, rc.c);
 });
 
 wx.onTouchMove((e) => {
-  const t = e && e.touches && e.touches[0];
-  if (!t || !core.isDragging || ui.modal || core.won) return;
+  if (!core.isDragging || ui.activeModal) return;
+  const t = e.touches && e.touches[0];
+  if (!t) return;
   const rc = hitBoard(t.clientX, t.clientY);
   if (rc) core.pointerMoveCell(rc.r, rc.c);
 });
 
-wx.onTouchEnd(() => core.pointerUp());
-if (typeof wx.onTouchCancel === 'function') {
-  wx.onTouchCancel(() => core.pointerUp());
-}
+wx.onTouchEnd(() => {
+  core.pointerUp();
+});
 
-let tick = 0;
 function loop() {
-  tick++;
+  lastLayout = ui.computeLayout(core);
   ctx.fillStyle = '#f6efe4';
   ctx.fillRect(0, 0, W, H);
 
-  renderer.render(ctx, core, ui.boardRect, tick);
-  ui.render(ctx, core, LEVELS, tick);
-
+  renderer.renderBoard(ctx, core, lastLayout);
+  ui.render(ctx, core, renderer, audio, LEVELS.length, lastLayout);
   requestAnimationFrame(loop);
 }
+
 requestAnimationFrame(loop);
