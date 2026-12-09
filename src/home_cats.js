@@ -1,16 +1,17 @@
-// home_cats.js: 「我的猫窝」全身可活动小猫养成引擎（自主巡游 + 家具物理互动 + 抚摸反馈，零 DOM、零 roundRect、零 Emoji）
+// home_cats.js: 「我的猫窝」手绘水彩全身小猫养成引擎（统一画风全身立绘 + 自主巡游 + 家具互动 + 防重叠间距）
+// 严格零 DOM、零原生 ctx.roundRect、零系统 Emoji
 const { BREEDS, roundRectPath } = require('./renderer');
 const { DECOR_ITEMS } = require('./home_decor');
 
 const DECOR_MAP = {};
 DECOR_ITEMS.forEach(it => { DECOR_MAP[it.id] = it; });
 
-// 优先按毛色对比度挑选同屏出没的 5 只猫，避免全暖色撞在一起
+// 优先按毛色对比度挑选同屏出没的 5 只猫，视觉层次更丰富
 const CONTRAST_PRIORITY = [0, 3, 4, 2, 10, 6, 13, 1, 15, 11, 12, 5, 14, 7, 8, 9];
 
 class HomeCatsManager {
   constructor() {
-    this.cats = []; // { breedIdx, x, y, vx, vy, facing, state, targetX, targetY, targetDecorId, stateUntil, walkPhase, tailPhase, bounceUntil, heartUntil, bubbleText, bubbleUntil }
+    this.cats = [];
     this.lastUpdate = Date.now();
     this.maxCats = 5;
   }
@@ -33,12 +34,11 @@ class HomeCatsManager {
     const existingMap = new Map(this.cats.map(c => [c.breedIdx, c]));
     const nextCats = [];
     const initSpots = [
-      [0.48, 0.68], [0.26, 0.56], [0.72, 0.62], [0.36, 0.80], [0.64, 0.78]
+      [0.50, 0.70], [0.22, 0.56], [0.78, 0.60], [0.30, 0.84], [0.70, 0.82]
     ];
     desired.forEach((bIdx, i) => {
       if (existingMap.has(bIdx)) {
         const c = existingMap.get(bIdx);
-        // 若所互动的家具被收起，立刻回到自由漫步
         if (c.targetDecorId && !placedDecor.has(c.targetDecorId)) {
           c.targetDecorId = null;
           c.state = 'idle';
@@ -56,9 +56,9 @@ class HomeCatsManager {
           targetX: sp[0],
           targetY: sp[1],
           targetDecorId: null,
-          stateUntil: Date.now() + 800 + i * 700,
-          walkPhase: i * 1.3,
-          tailPhase: i * 0.9,
+          stateUntil: Date.now() + 900 + i * 700,
+          walkPhase: i * 1.4,
+          animPhase: i * 0.9,
           bounceUntil: 0,
           heartUntil: 0,
           bubbleText: '',
@@ -67,6 +67,10 @@ class HomeCatsManager {
       }
     });
     this.cats = nextCats;
+  }
+
+  _isSpotCrowded(cat, tx, ty) {
+    return this.cats.some(other => other !== cat && Math.hypot(other.targetX - tx, other.targetY - ty) < 0.16);
   }
 
   _pickNextGoal(cat, placedDecor, now) {
@@ -80,17 +84,23 @@ class HomeCatsManager {
       const pickId = availDecor[Math.floor(Math.random() * availDecor.length)];
       const item = DECOR_MAP[pickId];
       cat.targetDecorId = pickId;
-      cat.targetX = Math.max(0.12, Math.min(0.88, item.anchor.fx + (Math.random() - 0.5) * 0.04));
-      cat.targetY = Math.max(0.41, Math.min(0.88, item.anchor.fy + (Math.random() - 0.5) * 0.03));
+      cat.targetX = Math.max(0.13, Math.min(0.87, item.anchor.fx));
+      cat.targetY = Math.max(0.43, Math.min(0.88, item.anchor.fy));
       cat.state = 'walk';
       cat.stateUntil = now + 7000;
       return;
     }
 
-    // 否则在地板自由溜达
+    // 否则在地板找一个不与其他猫重叠的空位自由溜达
     cat.targetDecorId = null;
-    cat.targetX = 0.14 + Math.random() * 0.72;
-    cat.targetY = 0.48 + Math.random() * 0.38;
+    let tx = 0.5, ty = 0.68;
+    for (let tries = 0; tries < 8; tries++) {
+      tx = 0.14 + Math.random() * 0.72;
+      ty = 0.48 + Math.random() * 0.38;
+      if (!this._isSpotCrowded(cat, tx, ty)) break;
+    }
+    cat.targetX = tx;
+    cat.targetY = ty;
     cat.state = 'walk';
     cat.stateUntil = now + 5000;
   }
@@ -103,33 +113,33 @@ class HomeCatsManager {
     this.syncUnlocked(unlockedSet, placedDecor);
 
     for (const cat of this.cats) {
-      cat.tailPhase += dt * (cat.state === 'interact' ? 5.2 : 3.2);
+      cat.animPhase += dt * (cat.state === 'interact' ? 4.4 : 2.6);
 
       if (cat.state === 'walk') {
         const dx = cat.targetX - cat.x;
         const dy = cat.targetY - cat.y;
         const dist = Math.hypot(dx, dy);
-        if (Math.abs(dx) > 0.006) cat.facing = dx > 0 ? 1 : -1;
+        if (Math.abs(dx) > 0.008) cat.facing = dx > 0 ? 1 : -1;
 
-        const speed = 0.16; // 归一化房间坐标 / 秒
+        const speed = 0.145;
         if (dist <= speed * dt + 0.012) {
           cat.x = cat.targetX;
           cat.y = cat.targetY;
           if (cat.targetDecorId && placedDecor.has(cat.targetDecorId) && DECOR_MAP[cat.targetDecorId]) {
             const item = DECOR_MAP[cat.targetDecorId];
             cat.state = 'interact';
-            cat.stateUntil = now + 3800 + Math.random() * 2600;
+            cat.stateUntil = now + 4000 + Math.random() * 2600;
             cat.bubbleText = item.bubble;
             cat.bubbleUntil = now + 2600;
           } else {
             cat.state = 'idle';
             cat.targetDecorId = null;
-            cat.stateUntil = now + 1800 + Math.random() * 2000;
+            cat.stateUntil = now + 2000 + Math.random() * 2200;
           }
         } else {
           cat.x += (dx / dist) * speed * dt;
           cat.y += (dy / dist) * speed * dt;
-          cat.walkPhase += dt * 11.5;
+          cat.walkPhase += dt * 11.0;
         }
       } else if (now >= cat.stateUntil) {
         this._pickNextGoal(cat, placedDecor, now);
@@ -137,23 +147,21 @@ class HomeCatsManager {
     }
   }
 
-  // 点击某只小猫：开心弹跳 + 冒粉色爱心
   tapCat(breedIdx) {
     const now = Date.now();
     const cat = this.cats.find(c => c.breedIdx === breedIdx);
     if (!cat) return null;
-    cat.bounceUntil = now + 320;
+    cat.bounceUntil = now + 340;
     cat.heartUntil = now + 1100;
     cat.bubbleText = '喵呜~ 贴贴!';
     cat.bubbleUntil = now + 1400;
     return cat;
   }
 
-  // 点击房间空地板：唤来最近的小猫跑过来互动
   callCatTo(nx, ny) {
     if (!this.cats.length) return null;
-    const tx = Math.max(0.12, Math.min(0.88, nx));
-    const ty = Math.max(0.45, Math.min(0.88, ny));
+    const tx = Math.max(0.13, Math.min(0.87, nx));
+    const ty = Math.max(0.46, Math.min(0.88, ny));
     let best = this.cats[0];
     let bestD = Infinity;
     for (const c of this.cats) {
@@ -170,8 +178,8 @@ class HomeCatsManager {
     return best;
   }
 
-  // 按 Y 轴深度排序渲染所有全身小猫，返回点击热区列表
-  render(ctx, roomRect, renderer, activeBreedIdx) {
+  // 使用统一手绘水彩全身立绘按 Y 轴深度渲染（含步态摇摆、呼吸起伏、家具互动微动效）
+  render(ctx, roomRect, renderer) {
     const now = Date.now();
     const sorted = [...this.cats].sort((a, b) => a.y - b.y);
     const hitList = [];
@@ -182,150 +190,99 @@ class HomeCatsManager {
       const breed = BREEDS[cat.breedIdx] || BREEDS[0];
       const decor = (cat.state === 'interact' && cat.targetDecorId) ? DECOR_MAP[cat.targetDecorId] : null;
       const action = decor ? decor.action : '';
-
-      let jumpY = 0;
-      let scale = 1;
-      if (now < cat.bounceUntil) {
-        const p = (cat.bounceUntil - now) / 320;
-        jumpY = -Math.sin(p * Math.PI) * 14;
-        scale = 1 + Math.sin(p * Math.PI) * 0.12;
-      } else if (action === 'jump' || action === 'play') {
-        jumpY = -Math.abs(Math.sin(cat.tailPhase * 1.4)) * 7;
-      }
-
-      const isSleeping = action === 'sleep' || action === 'nap';
       const isWalking = cat.state === 'walk';
+      const isSleeping = action === 'sleep' || action === 'nap';
       const f = cat.facing;
 
+      // 动画变换参数：自然 Q 弹的走路小碎步 / 休息轻呼吸 / 干饭低头 / 玩耍蹦跳
+      let hopY = 0;
+      let rot = 0;
+      let sx = 1;
+      let sy = 1;
+
+      if (now < cat.bounceUntil) {
+        const p = (cat.bounceUntil - now) / 340;
+        const s = Math.sin(p * Math.PI);
+        hopY = -s * 14;
+        sx = 1 + s * 0.08;
+        sy = 1 + s * 0.12;
+      } else if (isWalking) {
+        hopY = -Math.abs(Math.sin(cat.walkPhase)) * 5.2;
+        rot = Math.sin(cat.walkPhase) * 0.075;
+        const sq = Math.sin(cat.walkPhase * 2) * 0.032;
+        sx = 1 + sq;
+        sy = 1 - sq;
+      } else if (isSleeping) {
+        const br = Math.sin(cat.animPhase * 0.7) * 0.035;
+        sx = 1.04 + br;
+        sy = 0.92 - br;
+        hopY = 3;
+      } else if (action === 'eat' || action === 'drink') {
+        rot = f * (0.09 + Math.sin(cat.animPhase * 2.2) * 0.06);
+        hopY = 1;
+      } else if (action === 'jump' || action === 'play') {
+        hopY = -Math.abs(Math.sin(cat.animPhase * 1.7)) * 8;
+        rot = Math.sin(cat.animPhase * 1.7) * 0.06;
+      } else if (action === 'scratch') {
+        rot = Math.sin(cat.animPhase * 3.0) * 0.06;
+        sx = 1.03;
+      } else {
+        // 站立轻呼吸
+        const br = Math.sin(cat.animPhase * 0.9) * 0.022;
+        sx = 1 - br * 0.5;
+        sy = 1 + br;
+      }
+
+      const spriteSize = 72;
+
       ctx.save();
-      ctx.translate(cx, cy + jumpY);
-      ctx.scale(scale, scale);
-
-      // 1. 柔和地面阴影
-      ctx.fillStyle = 'rgba(85, 52, 32, 0.14)';
+      // 1. 柔和地面阴影（不随猫跳跃翻转）
+      ctx.fillStyle = 'rgba(92, 59, 40, 0.14)';
       ctx.beginPath();
-      ctx.ellipse(0, 14 - jumpY * 0.6, 22, 6.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy + 16, 25 * (1 - Math.abs(hopY) * 0.012), 7, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. 摇摆尾巴（长在身体后侧）
-      const tailWag = Math.sin(cat.tailPhase) * 6;
-      const tailBaseX = -f * 15;
-      ctx.strokeStyle = breed.outline;
-      ctx.lineWidth = 7;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(tailBaseX, 2);
-      ctx.quadraticCurveTo(tailBaseX - f * 11, -6 + tailWag * 0.4, tailBaseX - f * 8, -14 + tailWag);
-      ctx.stroke();
-      ctx.strokeStyle = breed.body;
-      ctx.lineWidth = 4.2;
-      ctx.stroke();
+      // 2. 绘制手绘水彩全身小猫（以脚底为变换锚点，步态更自然）
+      ctx.save();
+      ctx.translate(cx, cy + 16 + hopY);
+      ctx.rotate(rot);
+      ctx.scale(f * sx, sy);
 
-      // 3. 四条可动小腿（行走时交替迈步，互动/休息时收拢）
-      const stride = isWalking ? Math.sin(cat.walkPhase) * 5.5 : 0;
-      const legOffsets = [
-        { x: -10, s: stride },
-        { x: -3,  s: -stride },
-        { x: 5,   s: -stride },
-        { x: 11,  s: stride }
-      ];
-      if (!isSleeping) {
-        legOffsets.forEach((lg, idx) => {
-          const lx = lg.x * f;
-          const ly = 7 + (idx % 2 === 0 ? 1 : 0);
-          ctx.fillStyle = breed.outline;
-          roundRectPath(ctx, lx - 3.6 + lg.s * 0.45, ly, 7.2, 10, 3.5);
-          ctx.fill();
-          ctx.fillStyle = (breed.pattern === 'tuxedo' || breed.pattern === 'point') ? '#fff8f0' : breed.body;
-          roundRectPath(ctx, lx - 2.4 + lg.s * 0.45, ly + 1, 4.8, 8, 2.4);
-          ctx.fill();
-        });
-      }
-
-      // 4. 圆润毛绒身体 + 品种花纹
-      const bodyW = isSleeping ? 21 : 19;
-      const bodyH = isSleeping ? 12 : 12.5;
-      const bodyBob = isWalking ? Math.abs(Math.sin(cat.walkPhase)) * -1.8 : Math.sin(cat.tailPhase * 0.5) * 0.7;
-
-      ctx.fillStyle = breed.outline;
-      ctx.beginPath();
-      ctx.ellipse(-f * 2, 2 + bodyBob, bodyW + 1.8, bodyH + 1.8, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = breed.body;
-      ctx.beginPath();
-      ctx.ellipse(-f * 2, 2 + bodyBob, bodyW, bodyH, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 品种背部斑纹
-      if (breed.pattern === 'tabby') {
-        ctx.strokeStyle = breed.dark;
-        ctx.lineWidth = 2.6;
-        ctx.lineCap = 'round';
-        [-8, -2, 4].forEach(ox => {
-          ctx.beginPath();
-          ctx.moveTo(-f * 2 + ox, -7 + bodyBob);
-          ctx.lineTo(-f * 2 + ox - 1, -1 + bodyBob);
-          ctx.stroke();
-        });
-      } else if (breed.pattern === 'calico') {
-        ctx.fillStyle = breed.dark;
-        ctx.beginPath(); ctx.ellipse(-f * 6, -3 + bodyBob, 6, 4.5, 0.2, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#4a3d38';
-        ctx.beginPath(); ctx.ellipse(f * 3, 2 + bodyBob, 5, 3.8, -0.2, 0, Math.PI * 2); ctx.fill();
-      } else if (breed.pattern === 'tuxedo') {
-        ctx.fillStyle = '#faf7f2';
-        ctx.beginPath(); ctx.ellipse(-f * 2, 6 + bodyBob, 11, 5.5, 0, 0, Math.PI * 2); ctx.fill();
-      }
-
-      // 身体高光
-      ctx.fillStyle = 'rgba(255,255,255,0.24)';
-      ctx.beginPath();
-      ctx.ellipse(-f * 3, -3 + bodyBob, 11, 3.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 5. 高清水彩猫头立绘（随朝向与呼吸轻摆）
-      const headX = f * (isSleeping ? 10 : 12);
-      const headY = (isSleeping ? -4 : -11) + bodyBob + (action === 'eat' || action === 'drink' ? Math.sin(cat.tailPhase * 2.2) * 3.5 : 0);
-      const headSz = 38;
-      const expr = (now < cat.heartUntil || cat.breedIdx === activeBreedIdx || cat.state === 'interact') ? 'happy' : 'idle';
-      const sp = renderer.sprites[`${breed.id}_${expr}`] || renderer.sprites[`${breed.id}_idle`];
+      const sp = renderer.sprites[`body_${breed.id}`] || renderer.sprites[`${breed.id}_happy`] || renderer.sprites[`${breed.id}_idle`];
       if (sp && sp.complete) {
-        ctx.save();
-        ctx.translate(headX, headY);
-        if (f < 0) ctx.scale(-1, 1);
-        ctx.drawImage(sp, -headSz / 2, -headSz / 2, headSz, headSz);
-        ctx.restore();
+        ctx.drawImage(sp, -spriteSize / 2, -spriteSize + 6, spriteSize, spriteSize);
       }
+      ctx.restore();
 
-      // 6. 家具互动微特效（Zzz / 磨爪火花 / 抚摸爱心）
+      // 3. 互动微特效（Zzz / 磨爪金星 / 抚摸粉色爱心）
       if (isSleeping) {
-        const zOff = (now % 1600) / 1600;
+        const zOff = (now % 1700) / 1700;
         ctx.fillStyle = `rgba(124, 92, 68, ${(1 - zOff).toFixed(2)})`;
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('Zzz', headX + f * 12, headY - 14 - zOff * 14);
+        ctx.fillText('Zzz', cx + f * 18, cy - 26 - zOff * 14);
       } else if (action === 'scratch') {
-        const spk = Math.sin(cat.tailPhase * 3);
+        const spk = Math.sin(cat.animPhase * 3.2);
         ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.8;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(f * 18, 4); ctx.lineTo(f * 24, 1 + spk * 3);
-        ctx.moveTo(f * 18, 8); ctx.lineTo(f * 25, 9 - spk * 3);
+        ctx.moveTo(cx + f * 24, cy + 2); ctx.lineTo(cx + f * 31, cy - 2 + spk * 3);
+        ctx.moveTo(cx + f * 24, cy + 8); ctx.lineTo(cx + f * 31, cy + 10 - spk * 3);
         ctx.stroke();
       }
 
       if (now < cat.heartUntil) {
         const hp = 1 - (cat.heartUntil - now) / 1100;
-        this._drawHeart(ctx, headX, headY - 22 - hp * 16, 6.5, `rgba(244, 114, 182, ${(1 - hp).toFixed(2)})`);
+        this._drawHeart(ctx, cx + f * 8, cy - 34 - hp * 16, 7, `rgba(244, 114, 182, ${(1 - hp).toFixed(2)})`);
       }
 
-      // 7. 迷你互动状态气泡
+      // 4. 迷你互动状态气泡
       if (cat.bubbleText && now < cat.bubbleUntil) {
-        const bw = Math.max(66, cat.bubbleText.length * 10.5 + 14);
-        const by = headY - 34;
-        ctx.fillStyle = 'rgba(255, 253, 248, 0.94)';
-        roundRectPath(ctx, -bw / 2, by, bw, 19, 9.5);
+        const bw = Math.max(68, cat.bubbleText.length * 10.5 + 14);
+        const by = cy - 54 + hopY * 0.4;
+        ctx.fillStyle = 'rgba(255, 253, 248, 0.95)';
+        roundRectPath(ctx, cx - bw / 2, by, bw, 19, 9.5);
         ctx.fill();
         ctx.strokeStyle = '#e5cba4';
         ctx.lineWidth = 1;
@@ -334,17 +291,17 @@ class HomeCatsManager {
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(cat.bubbleText, 0, by + 9.8);
+        ctx.fillText(cat.bubbleText, cx, by + 9.8);
       }
 
       ctx.restore();
 
       hitList.push({
         breedIdx: cat.breedIdx,
-        x: cx - 28,
-        y: cy - 32,
-        w: 56,
-        h: 50
+        x: cx - 32,
+        y: cy - 42,
+        w: 64,
+        h: 60
       });
     }
     return hitList;

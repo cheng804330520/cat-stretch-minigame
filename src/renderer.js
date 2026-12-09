@@ -60,6 +60,7 @@ class GameRenderer {
 
   _loadSprites() {
     BREEDS.forEach(b => {
+      this.sprites[`body_${b.id}`] = this.platform.createImage(`assets/sprites/body_${b.id}.png`);
       if (b.singleSprite) {
         const img = this.platform.createImage(`assets/sprites/${b.id}.png`);
         this.sprites[`${b.id}_idle`] = img;
