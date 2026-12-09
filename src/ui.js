@@ -1,9 +1,13 @@
-// GameUI: 纯 Canvas 2D 「我的猫窝」首屏装扮、游戏 HUD、每日月历打卡、装扮商店、选关/图鉴/结算弹窗
+// GameUI: 纯 Canvas 2D 「我的猫窝」放大养成房、GM 工程调试面板、12 件装扮分页、16 品种图鉴分页、游戏 HUD 与弹窗
 // 严格零 DOM、零原生 ctx.roundRect、零系统 Emoji
 
 const { BREEDS, roundRectPath } = require('./renderer');
 const { getQuotePool } = require('./quotes');
 const { DECOR_ITEMS, drawMiniFish, drawRoomDecor, drawDecorThumb } = require('./home_decor');
+const HomeCatsManager = require('./home_cats');
+
+// 微信提审发布前只需将此开关改为 false 即可隐藏顶栏「GM」工程调试入口（7 连点标题仍可用）
+const SHOW_GM_ENTRY = true;
 
 class GameUI {
   constructor(W, H, menuRect, safeBottom) {
@@ -13,22 +17,24 @@ class GameUI {
     this.safeBottom = safeBottom || 0;
 
     this.scene = 'home';     // 'home' | 'play'
-    this.activeModal = null; // null | 'levels' | 'dex' | 'daily_cal' | 'decor'
+    this.activeModal = null; // null | 'levels' | 'dex' | 'daily_cal' | 'decor' | 'gm'
     this.selectedChapter = 0;
+    this.decorPage = 0;      // 0..1 (每页 6 件，共 12 件)
+    this.dexPage = 0;        // 0..1 (每页 8 只，共 16 只)
     this.toastText = '';
     this.toastUntil = 0;
 
-    // 首屏「我的猫窝」多猫互动状态
+    // 首屏「我的猫窝」全身可活动小猫养成管理器
+    this.homeCats = new HomeCatsManager();
     this.activeHomeBreedIdx = 0;
     this.homeQuoteIdx = 0;
-    this.homeCatBounce = {}; // breedIdx -> until
 
     // 结算页点击猫轮播热梗状态
     this.winBreedIdx = 0;
     this.winQuoteIdx = 0;
     this.winCatBounceUntil = 0;
 
-    // 7 连点标题隐藏开发者模式
+    // 7 连点标题隐藏开发者模式（GM 面板内也可直接切换）
     this.devMode = false;
     this.titleTapCount = 0;
     this.titleTapTimer = 0;
@@ -62,7 +68,17 @@ class GameUI {
       this.activeHomeBreedIdx = breedIdx;
       this.homeQuoteIdx = 0;
     }
-    this.homeCatBounce[breedIdx] = Date.now() + 240;
+    this.homeCats.tapCat(breedIdx);
+  }
+
+  tapHomeFloor(x, y, roomRect) {
+    if (!roomRect) return;
+    const nx = (x - roomRect.x) / roomRect.w;
+    const ny = (y - roomRect.y) / roomRect.h;
+    const cat = this.homeCats.callCatTo(nx, ny);
+    if (cat) {
+      this.activeHomeBreedIdx = cat.breedIdx;
+    }
   }
 
   computeLayout(core) {
@@ -111,43 +127,42 @@ class GameUI {
   renderHome(ctx, core, renderer, audio, totalLevels) {
     this.tick += 1;
     this.hitZones = [];
-    const now = Date.now();
-    const topY = Math.max(14, this.menuRect.top);
+    const topY = Math.max(12, this.menuRect.top);
 
     // 暖阳背景
     ctx.fillStyle = '#f8f0e3';
     ctx.fillRect(0, 0, this.W, this.H);
 
-    // 顶部左侧：声音键 + 小鱼干余额胶囊 + 已铺满进度（避开右上角胶囊）
+    // 顶部左侧状态栏（避开右上角微信胶囊）：声音 + 小鱼干 + 进度 + GM 工程入口
     const pillY = topY + 2;
     ctx.save();
     ctx.fillStyle = audio.enabled ? '#e88b3a' : '#fffbf2';
-    roundRectPath(ctx, 14, pillY, 30, 28, 14);
+    roundRectPath(ctx, 12, pillY, 28, 26, 13);
     ctx.fill();
     ctx.strokeStyle = audio.enabled ? '#c96f22' : '#e2cba5';
     ctx.lineWidth = 1.2;
     ctx.stroke();
-    this._drawSpeakerIcon(ctx, 29, pillY + 14, audio.enabled, audio.enabled ? '#ffffff' : '#7a5438');
-    this._regZone('sound', 14, pillY, 30, 28);
+    this._drawSpeakerIcon(ctx, 26, pillY + 13, audio.enabled, audio.enabled ? '#ffffff' : '#7a5438');
+    this._regZone('sound', 12, pillY, 28, 26);
 
-    // 小鱼干余额胶囊（点击直接打开装扮商店）
+    // 小鱼干余额胶囊
     ctx.fillStyle = '#fffbf2';
-    roundRectPath(ctx, 50, pillY, 78, 28, 14);
+    roundRectPath(ctx, 45, pillY, 74, 26, 13);
     ctx.fill();
     ctx.strokeStyle = '#e4c79c';
     ctx.lineWidth = 1.2;
     ctx.stroke();
-    drawMiniFish(ctx, 66, pillY + 14, 9.5, '#f59e0b');
+    drawMiniFish(ctx, 60, pillY + 13, 8.8, '#f59e0b');
     ctx.fillStyle = '#5c361e';
-    ctx.font = 'bold 13px sans-serif';
+    ctx.font = 'bold 12px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(core.fishCoins), 81, pillY + 14.5);
-    this._regZone('decor', 50, pillY, 78, 28);
+    ctx.fillText(String(core.fishCoins), 74, pillY + 13.5);
+    this._regZone('decor', 45, pillY, 74, 26);
 
-    // 已铺满房间数胶囊
+    // 进度胶囊
     ctx.fillStyle = '#fffbf2';
-    roundRectPath(ctx, 134, pillY, 82, 28, 14);
+    roundRectPath(ctx, 124, pillY, 72, 26, 13);
     ctx.fill();
     ctx.strokeStyle = '#e4c79c';
     ctx.lineWidth = 1.2;
@@ -155,123 +170,112 @@ class GameUI {
     ctx.fillStyle = '#7a5438';
     ctx.font = 'bold 11px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${core.clearedLevels.size}/${totalLevels} 关`, 175, pillY + 14.5);
+    ctx.fillText(`${core.clearedLevels.size}/${totalLevels}关`, 160, pillY + 13.5);
+    this._regZone('levels', 124, pillY, 72, 26);
+
+    // GM 工程调试入口
+    if (SHOW_GM_ENTRY) {
+      ctx.fillStyle = this.activeModal === 'gm' ? '#2563eb' : '#e8f0fe';
+      roundRectPath(ctx, 201, pillY, 38, 26, 13);
+      ctx.fill();
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = this.activeModal === 'gm' ? '#ffffff' : '#1d4ed8';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('GM', 220, pillY + 13.5);
+      this._regZone('gm', 201, pillY, 38, 26);
+    }
     ctx.restore();
 
-    // 标题区
-    const titleY = Math.max(this.menuRect.bottom + 26, topY + 60);
+    // 紧凑标题区（给放大版猫窝留出更充裕高度）
+    const titleY = Math.max(this.menuRect.bottom + 18, topY + 50);
     ctx.save();
     ctx.fillStyle = '#4a2e1b';
-    ctx.font = 'bold 28px sans-serif';
+    ctx.font = 'bold 24px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(this.devMode ? '拉长猫猫 [DEV]' : '拉长猫猫', this.W / 2, titleY);
-    this._regZone('title', this.W / 2 - 105, titleY - 18, 210, 36);
+    this._regZone('title', this.W / 2 - 95, titleY - 16, 190, 32);
 
     ctx.fillStyle = '#8c674a';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.fillText(`我的猫窝 · 已摆放 ${core.placedDecor.size}/${DECOR_ITEMS.length} 件家具`, this.W / 2, titleY + 24);
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText(`我的猫窝 · 已摆 ${core.placedDecor.size}/${DECOR_ITEMS.length} 件家具 · 点小猫或地板互动`, this.W / 2, titleY + 20);
     ctx.restore();
 
-    // ===== 中央「我的猫窝」可装扮立体房间舞台 =====
-    const roomW = Math.min(this.W - 32, 344);
-    const roomH = Math.min(254, Math.max(205, this.H * 0.31));
+    // ===== 放大版「我的猫窝」全景养成房 =====
+    const roomW = Math.min(this.W - 22, 366);
+    const bottomBlockH = 224 + this.safeBottom;
+    const roomY = titleY + 34;
+    const roomH = Math.min(350, Math.max(235, this.H - roomY - bottomBlockH));
     const roomX = (this.W - roomW) / 2;
-    const roomY = titleY + 42;
+    const roomRect = { x: roomX, y: roomY, w: roomW, h: roomH };
 
     ctx.save();
-    // 3D 底座阴影与木框
     ctx.fillStyle = 'rgba(92, 59, 40, 0.12)';
-    roundRectPath(ctx, roomX + 2, roomY + 8, roomW, roomH, 22);
+    roundRectPath(ctx, roomX + 2, roomY + 7, roomW, roomH, 20);
     ctx.fill();
     ctx.fillStyle = '#cfa97a';
-    roundRectPath(ctx, roomX, roomY + 5, roomW, roomH, 20);
+    roundRectPath(ctx, roomX, roomY + 4, roomW, roomH, 18);
     ctx.fill();
     ctx.fillStyle = '#f6e7cf';
-    roundRectPath(ctx, roomX, roomY, roomW, roomH, 20);
+    roundRectPath(ctx, roomX, roomY, roomW, roomH, 18);
     ctx.fill();
 
-    // 裁剪房间内部：上半墙面 + 下半木地板 + 斜照阳光束
+    // 裁剪房间内部
     ctx.beginPath();
-    roundRectPath(ctx, roomX + 2, roomY + 2, roomW - 4, roomH - 4, 18);
+    roundRectPath(ctx, roomX + 2, roomY + 2, roomW - 4, roomH - 4, 16);
     ctx.clip();
 
-    // 温暖墙壁
+    // 温暖墙壁（占上半 38%）
     ctx.fillStyle = '#fff5e4';
-    ctx.fillRect(roomX, roomY, roomW, roomH * 0.42);
+    ctx.fillRect(roomX, roomY, roomW, roomH * 0.38);
     // 踢脚线
     ctx.fillStyle = '#e5cba4';
-    ctx.fillRect(roomX, roomY + roomH * 0.42, roomW, 5);
-    // 木地板横纹
+    ctx.fillRect(roomX, roomY + roomH * 0.38, roomW, 5);
+    // 木地板横纹与拼缝
     ctx.strokeStyle = 'rgba(176, 126, 74, 0.14)';
     ctx.lineWidth = 1;
-    for (let fy = roomY + roomH * 0.52; fy < roomY + roomH; fy += 22) {
+    for (let fy = roomY + roomH * 0.48; fy < roomY + roomH; fy += 22) {
       ctx.beginPath(); ctx.moveTo(roomX, fy); ctx.lineTo(roomX + roomW, fy); ctx.stroke();
     }
-    // 左上斜照阳光光束
-    ctx.fillStyle = 'rgba(255, 245, 205, 0.45)';
+    // 暖阳斜照光束
+    ctx.fillStyle = 'rgba(255, 245, 205, 0.42)';
     ctx.beginPath();
-    ctx.moveTo(roomX + 18, roomY);
-    ctx.lineTo(roomX + 110, roomY);
-    ctx.lineTo(roomX + 185, roomY + roomH);
-    ctx.lineTo(roomX + 68, roomY + roomH);
+    ctx.moveTo(roomX + 16, roomY);
+    ctx.lineTo(roomX + 116, roomY);
+    ctx.lineTo(roomX + 205, roomY + roomH);
+    ctx.lineTo(roomX + 74, roomY + roomH);
     ctx.closePath();
     ctx.fill();
 
-    // 绘制所有已购买并摆放的家具！
-    drawRoomDecor(ctx, core.placedDecor, { x: roomX, y: roomY, w: roomW, h: roomH });
+    // 绘制所有已摆放家具（带暖炉呼吸光、饮水机水波、摇摆逗猫棒）
+    drawRoomDecor(ctx, core.placedDecor, roomRect, this.tick);
+
+    // 更新并绘制全身可活动、可与家具物理互动的小猫！
+    this.homeCats.update(core.unlockedBreeds, core.placedDecor);
+    const catHits = this.homeCats.render(ctx, roomRect, renderer, this.activeHomeBreedIdx);
     ctx.restore();
 
-    // 房间内同屏出没的多只已解锁猫咪（最多展示 4 只，点哪只哪只弹跳说话！）
-    const unlockedList = [...core.unlockedBreeds].sort((a, b) => a - b);
-    const displayBreeds = unlockedList.slice(0, 4);
-    if (!displayBreeds.includes(this.activeHomeBreedIdx)) {
-      this.activeHomeBreedIdx = displayBreeds[0] || 0;
-    }
-    const spots = [
-      { fx: 0.50, fy: 0.63, sz: 88 },
-      { fx: 0.24, fy: 0.46, sz: 66 },
-      { fx: 0.77, fy: 0.49, sz: 66 },
-      { fx: 0.34, fy: 0.79, sz: 62 }
-    ];
-
-    displayBreeds.forEach((bIdx, i) => {
-      const spot = spots[i];
-      const cx = roomX + roomW * spot.fx;
-      const cy = roomY + roomH * spot.fy;
-      const bob = Math.sin(this.tick * 0.065 + i * 1.4) * 3;
-      let scale = 1;
-      const until = this.homeCatBounce[bIdx] || 0;
-      if (now < until) {
-        const p = (until - now) / 240;
-        scale = 1 + Math.sin(p * Math.PI) * 0.18;
-      }
-      const breed = BREEDS[bIdx] || BREEDS[0];
-      const expr = bIdx === this.activeHomeBreedIdx ? 'happy' : 'idle';
-      const sp = renderer.sprites[`${breed.id}_${expr}`];
-      const sz = spot.sz * scale;
-
-      ctx.save();
-      ctx.fillStyle = 'rgba(92, 59, 40, 0.12)';
-      ctx.beginPath();
-      ctx.ellipse(cx, cy + sz * 0.36, sz * 0.34, sz * 0.11, 0, 0, Math.PI * 2);
-      ctx.fill();
-      if (sp && sp.complete) {
-        ctx.drawImage(sp, cx - sz / 2, cy - sz / 2 + bob, sz, sz);
-      }
-      ctx.restore();
-      this._regZone('home_cat', cx - sz * 0.46, cy - sz * 0.46, sz * 0.92, sz * 0.92, { breedIdx: bIdx });
+    // 先注册地板唤猫热区，再注册猫咪热区（猫咪优先响应）
+    this._regZone('home_floor', roomX, roomY + roomH * 0.38, roomW, roomH * 0.62, { roomRect });
+    catHits.forEach(h => {
+      this._regZone('home_cat', h.x, h.y, h.w, h.h, { breedIdx: h.breedIdx });
     });
 
-    // 互动语录气泡（房间下方紧贴）
+    // 互动语录气泡
+    if (!core.unlockedBreeds.has(this.activeHomeBreedIdx)) {
+      this.activeHomeBreedIdx = [...core.unlockedBreeds][0] || 0;
+    }
     const activeBreed = BREEDS[this.activeHomeBreedIdx] || BREEDS[0];
     const pool = getQuotePool(this.activeHomeBreedIdx);
     const quote = `${activeBreed.name}：${pool[this.homeQuoteIdx % pool.length]}`;
-    const qy = roomY + roomH + 14;
-    const qw = Math.min(this.W - 32, Math.max(240, quote.length * 10.5 + 24));
+    const qy = roomY + roomH + 10;
+    const qw = Math.min(this.W - 24, Math.max(240, quote.length * 10.5 + 22));
     ctx.save();
     ctx.fillStyle = '#fffdf8';
-    roundRectPath(ctx, (this.W - qw) / 2, qy, qw, 28, 14);
+    roundRectPath(ctx, (this.W - qw) / 2, qy, qw, 26, 13);
     ctx.fill();
     ctx.strokeStyle = '#e4c9a1';
     ctx.lineWidth = 1.2;
@@ -280,34 +284,34 @@ class GameUI {
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(quote, this.W / 2, qy + 14.5);
+    ctx.fillText(quote, this.W / 2, qy + 13.5);
     ctx.restore();
 
     // 下一个未解锁新猫里程碑进度条
     const ms = core.getNextMilestone();
-    const msW = Math.min(this.W - 48, 310);
+    const msW = Math.min(this.W - 40, 324);
     const msX = (this.W - msW) / 2;
-    const msY = qy + 42;
+    const msY = qy + 38;
     this._drawMilestoneBar(ctx, ms, msX, msY, msW);
 
     // 主 CTA：3D 果冻「继续第 X 关」
-    const ctaW = Math.min(this.W - 48, 300);
-    const ctaH = 54;
+    const ctaW = Math.min(this.W - 40, 316);
+    const ctaH = 48;
     const ctaX = (this.W - ctaW) / 2;
-    const ctaY = msY + 38;
+    const ctaY = msY + 34;
     ctx.save();
     ctx.fillStyle = '#c4681c';
-    roundRectPath(ctx, ctaX, ctaY + 5, ctaW, ctaH, 27);
+    roundRectPath(ctx, ctaX, ctaY + 4, ctaW, ctaH, 24);
     ctx.fill();
     ctx.fillStyle = '#ee8f38';
-    roundRectPath(ctx, ctaX, ctaY, ctaW, ctaH, 27);
+    roundRectPath(ctx, ctaX, ctaY, ctaW, ctaH, 24);
     ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    roundRectPath(ctx, ctaX + 18, ctaY + 6, ctaW - 36, 11, 5.5);
+    roundRectPath(ctx, ctaX + 18, ctaY + 5, ctaW - 36, 10, 5);
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 18px sans-serif';
+    ctx.font = 'bold 17px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const nextLvlNum = Math.min(totalLevels, core.levelIdx + 1);
@@ -315,26 +319,26 @@ class GameUI {
     ctx.restore();
     this._regZone('home_play', ctaX, ctaY, ctaW, ctaH);
 
-    // 底部四联轻入口：装扮猫窝 / 每日打卡 / 120 关 / 猫咪图鉴
-    const subY = ctaY + ctaH + 18;
+    // 底部四联入口：装扮 / 每日 / 120关 / 图鉴
+    const subY = ctaY + ctaH + 14;
     const subGap = 8;
     const subW = (ctaW - subGap * 3) / 4;
-    const subH = 44;
+    const subH = 42;
     const canBuyAny = DECOR_ITEMS.some(it => !core.ownedDecor.has(it.id) && core.fishCoins >= it.cost);
     const subBtns = [
       { id: 'decor', label: '装扮', badge: canBuyAny },
       { id: 'daily_cal', label: '每日', badge: !core.isTodayDailyCleared() },
       { id: 'levels', label: '120关', badge: false },
-      { id: 'dex', label: `图鉴`, badge: false }
+      { id: 'dex', label: '图鉴', badge: false }
     ];
     subBtns.forEach((b, idx) => {
       const bx = ctaX + idx * (subW + subGap);
       ctx.save();
       ctx.fillStyle = '#dfcaaa';
-      roundRectPath(ctx, bx, subY + 3, subW, subH, 13);
+      roundRectPath(ctx, bx, subY + 3, subW, subH, 12);
       ctx.fill();
       ctx.fillStyle = '#fffcf5';
-      roundRectPath(ctx, bx, subY, subW, subH, 13);
+      roundRectPath(ctx, bx, subY, subW, subH, 12);
       ctx.fill();
       ctx.strokeStyle = '#e2cba5';
       ctx.lineWidth = 1.2;
@@ -348,9 +352,7 @@ class GameUI {
 
       if (b.badge) {
         ctx.fillStyle = '#ef4444';
-        ctx.beginPath();
-        ctx.arc(bx + subW - 8, subY + 8, 4.2, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.beginPath(); ctx.arc(bx + subW - 8, subY + 8, 4.2, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();
       this._regZone(b.id, bx, subY, subW, subH);
@@ -361,6 +363,7 @@ class GameUI {
     else if (this.activeModal === 'dex') this._renderDexModal(ctx, core, renderer);
     else if (this.activeModal === 'daily_cal') this._renderDailyCalendarModal(ctx, core);
     else if (this.activeModal === 'decor') this._renderDecorModal(ctx, core);
+    else if (this.activeModal === 'gm') this._renderGmModal(ctx, core, totalLevels);
 
     this._renderToast(ctx, { boardY: this.H * 0.72, boardSize: 60 });
   }
@@ -375,41 +378,158 @@ class GameUI {
     else if (this.activeModal === 'dex') this._renderDexModal(ctx, core, renderer);
     else if (this.activeModal === 'daily_cal') this._renderDailyCalendarModal(ctx, core);
     else if (this.activeModal === 'decor') this._renderDecorModal(ctx, core);
+    else if (this.activeModal === 'gm') this._renderGmModal(ctx, core, totalLevels);
     else if (core.won && renderer.winModalReady) this._renderWinModal(ctx, core, renderer);
 
     this._renderToast(ctx, layout);
   }
 
-  _renderDecorModal(ctx, core) {
+  // ===== GM 工程调试面板 =====
+  _renderGmModal(ctx, core, totalLevels) {
     this._drawModalBackdrop(ctx);
-    const mw = Math.min(this.W - 24, 360);
-    const mh = Math.min(this.H - 96, 510);
+    const mw = Math.min(this.W - 22, 362);
+    const mh = Math.min(this.H - 76, 540);
     const mx = (this.W - mw) / 2;
     const my = (this.H - mh) / 2;
 
-    this._drawModalShell(ctx, mx, my, mw, mh, '装扮我的猫窝');
+    this._drawModalShell(ctx, mx, my, mw, mh, 'GM 工程调试面板');
+
+    const pad = 14;
+    const innerW = mw - pad * 2;
+    let curY = my + 48;
+
+    // 状态摘要条
+    ctx.save();
+    ctx.fillStyle = '#eff6ff';
+    roundRectPath(ctx, mx + pad, curY, innerW, 28, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#bfdbfe';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#1e40af';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `当前第${core.levelIdx + 1}/${totalLevels}关 · 鱼干:${core.fishCoins} · 提示:${core.freeHintsLeft} · 猫:${core.unlockedBreeds.size}/${BREEDS.length}`,
+      mx + mw / 2, curY + 14.5
+    );
+    ctx.restore();
+    curY += 38;
+
+    const drawSection = (label) => {
+      ctx.save();
+      ctx.fillStyle = '#7a5438';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, mx + pad, curY + 6);
+      ctx.restore();
+      curY += 18;
+    };
+
+    const drawBtnGrid = (items, cols, btnH = 32) => {
+      const gap = 6;
+      const bw = (innerW - gap * (cols - 1)) / cols;
+      items.forEach((it, idx) => {
+        const r = Math.floor(idx / cols), c = idx % cols;
+        const bx = mx + pad + c * (bw + gap);
+        const by = curY + r * (btnH + gap);
+        ctx.save();
+        ctx.fillStyle = it.danger ? '#fee2e2' : (it.primary ? '#2563eb' : (it.accent ? '#fef3c7' : '#fffdf8'));
+        roundRectPath(ctx, bx, by, bw, btnH, 9);
+        ctx.fill();
+        ctx.strokeStyle = it.danger ? '#fca5a5' : (it.primary ? '#1d4ed8' : (it.accent ? '#f59e0b' : '#dec7a4'));
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.fillStyle = it.danger ? '#b91c1c' : (it.primary ? '#ffffff' : '#4a2e1b');
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(it.label, bx + bw / 2, by + btnH / 2 + 0.5);
+        ctx.restore();
+        this._regZone('gm_action', bx, by, bw, btnH, it.payload);
+      });
+      const rows = Math.ceil(items.length / cols);
+      curY += rows * (btnH + gap) + 6;
+    };
+
+    // 1. 关卡进度跳转（含 4 大章节与 120 关直达）
+    drawSection('关卡进度直达（全 120 关可随时验证）');
+    drawBtnGrid([
+      { label: '1关',   payload: { cmd: 'jump', idx: 0 } },
+      { label: '5异形', payload: { cmd: 'jump', idx: 4 } },
+      { label: '7冰面', payload: { cmd: 'jump', idx: 6 } },
+      { label: '8开关', payload: { cmd: 'jump', idx: 7 } },
+      { label: '10睡猫', payload: { cmd: 'jump', idx: 9 } },
+      { label: '31榻榻米', payload: { cmd: 'jump', idx: 30 } },
+      { label: '61小瓷砖', payload: { cmd: 'jump', idx: 60 } },
+      { label: '91小草地', payload: { cmd: 'jump', idx: 90 } },
+      { label: '120终关', payload: { cmd: 'jump', idx: 119 }, accent: true }
+    ], 3, 30);
+
+    drawBtnGrid([
+      { label: '上一关 -1', payload: { cmd: 'jump_rel', delta: -1 } },
+      { label: '下一关 +1', payload: { cmd: 'jump_rel', delta: 1 } },
+      { label: '跳 +10 关', payload: { cmd: 'jump_rel', delta: 10 } },
+      { label: '解锁全120关', payload: { cmd: 'unlock_levels' }, primary: true }
+    ], 2, 30);
+
+    // 2. 道具与通关快捷
+    drawSection('道具与对局快捷调试');
+    drawBtnGrid([
+      { label: '提示 +10', payload: { cmd: 'add_hints', delta: 10 }, accent: true },
+      { label: '本关一键3星', payload: { cmd: 'instant_win' }, primary: true },
+      { label: this.devMode ? '关 DEV 模式' : '开 DEV 模式', payload: { cmd: 'toggle_dev' } }
+    ], 3, 32);
+
+    // 3. 货币、品种与家具调试
+    drawSection('小鱼干货币与猫窝养成调试');
+    drawBtnGrid([
+      { label: '鱼干 +100', payload: { cmd: 'add_fish', delta: 100 }, accent: true },
+      { label: '鱼干 +1000', payload: { cmd: 'add_fish', delta: 1000 }, accent: true },
+      { label: '鱼干清零', payload: { cmd: 'set_fish', val: 0 } },
+      { label: '解锁全16猫', payload: { cmd: 'unlock_breeds' }, primary: true },
+      { label: '全12件家具', payload: { cmd: 'buy_all_decor' }, primary: true },
+      { label: '重置存档', payload: { cmd: 'reset_all' }, danger: true }
+    ], 3, 32);
+  }
+
+  // ===== 装扮商店（2 页 × 6 件 = 12 件，零描述截断） =====
+  _renderDecorModal(ctx, core) {
+    this._drawModalBackdrop(ctx);
+    const mw = Math.min(this.W - 24, 360);
+    const mh = Math.min(this.H - 86, 535);
+    const mx = (this.W - mw) / 2;
+    const my = (this.H - mh) / 2;
+
+    const totalPages = Math.ceil(DECOR_ITEMS.length / 6);
+    if (this.decorPage >= totalPages) this.decorPage = 0;
+
+    this._drawModalShell(ctx, mx, my, mw, mh, `装扮猫窝 (${core.placedDecor.size}/${DECOR_ITEMS.length})`);
 
     // 小鱼干余额栏
     ctx.save();
     ctx.fillStyle = '#fde7c8';
-    roundRectPath(ctx, mx + 16, my + 48, mw - 32, 28, 12);
+    roundRectPath(ctx, mx + 14, my + 46, mw - 28, 26, 11);
     ctx.fill();
-    drawMiniFish(ctx, mx + 36, my + 62, 9.5, '#d97706');
+    drawMiniFish(ctx, mx + 32, my + 59, 8.8, '#d97706');
     ctx.fillStyle = '#8a4211';
     ctx.font = 'bold 12px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`当前小鱼干：${core.fishCoins}   （过关与每日打卡可赚取）`, mx + 50, my + 62.5);
+    ctx.fillText(`小鱼干：${core.fishCoins}  （家具摆放后小猫会主动互动）`, mx + 46, my + 59.5);
     ctx.restore();
 
     const cols = 2, rows = 3;
-    const gx = mx + 14, gy = my + 86;
-    const gw = mw - 28, gh = mh - 102;
-    const gap = 10;
+    const gx = mx + 14, gy = my + 80;
+    const gw = mw - 28, gh = mh - 128;
+    const gap = 9;
     const cw = (gw - gap) / cols;
     const ch = (gh - gap * (rows - 1)) / rows;
 
-    DECOR_ITEMS.forEach((it, idx) => {
+    const pageItems = DECOR_ITEMS.slice(this.decorPage * 6, this.decorPage * 6 + 6);
+    pageItems.forEach((it, idx) => {
       const r = Math.floor(idx / cols), c = idx % cols;
       const cx = gx + c * (cw + gap);
       const cy = gy + r * (ch + gap);
@@ -419,34 +539,31 @@ class GameUI {
 
       ctx.save();
       ctx.fillStyle = placed ? '#fff8ea' : '#fffdf9';
-      roundRectPath(ctx, cx, cy, cw, ch, 14);
+      roundRectPath(ctx, cx, cy, cw, ch, 13);
       ctx.fill();
       ctx.strokeStyle = placed ? '#e88b3a' : '#e2cba5';
       ctx.lineWidth = placed ? 2 : 1.1;
       ctx.stroke();
 
-      // 缩略图
-      drawDecorThumb(ctx, it.id, cx + cw / 2, cy + 32);
+      drawDecorThumb(ctx, it.id, cx + cw / 2, cy + 28);
 
-      // 家具名与简介
       ctx.fillStyle = '#4a2e1b';
-      ctx.font = 'bold 13px sans-serif';
+      ctx.font = 'bold 12.5px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(it.name, cx + cw / 2, cy + 62);
+      ctx.fillText(it.name, cx + cw / 2, cy + 56);
 
       ctx.fillStyle = '#927358';
       ctx.font = '10px sans-serif';
-      ctx.fillText(it.desc.slice(0, 11), cx + cw / 2, cy + 79);
+      ctx.fillText(it.desc, cx + cw / 2, cy + 72);
 
-      // 操作按钮
-      const by = cy + ch - 32;
-      const bw = cw - 20;
-      const bx = cx + 10;
+      const by = cy + ch - 29;
+      const bw = cw - 18;
+      const bx = cx + 9;
       ctx.fillStyle = owned
         ? (placed ? '#10b981' : '#e88b3a')
         : (affordable ? '#e88b3a' : '#dfd2be');
-      roundRectPath(ctx, bx, by, bw, 24, 10);
+      roundRectPath(ctx, bx, by, bw, 22, 9);
       ctx.fill();
 
       ctx.fillStyle = (owned || affordable) ? '#ffffff' : '#8c7762';
@@ -454,11 +571,38 @@ class GameUI {
       const btnText = owned
         ? (placed ? '已摆放 · 收起' : '点击摆放')
         : `${it.cost} 小鱼干购买`;
-      ctx.fillText(btnText, bx + bw / 2, by + 12.5);
+      ctx.fillText(btnText, bx + bw / 2, by + 11.5);
       ctx.restore();
 
       this._regZone('decor_action', cx, cy, cw, ch, { id: it.id, cost: it.cost, name: it.name });
     });
+
+    // 底部分页栏
+    this._renderPagerBar(ctx, mx, my + mh - 38, mw, this.decorPage, totalPages, 'decor_page');
+  }
+
+  _renderPagerBar(ctx, mx, py, mw, page, totalPages, zoneId) {
+    ctx.save();
+    const bw = 76, bh = 26;
+    const lx = mx + 24, rx = mx + mw - 24 - bw;
+
+    ctx.fillStyle = page > 0 ? '#f4e7d3' : '#f5efe6';
+    roundRectPath(ctx, lx, py, bw, bh, 13); ctx.fill();
+    ctx.fillStyle = page > 0 ? '#5c361e' : '#b8a590';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('上一页', lx + bw / 2, py + bh / 2 + 0.5);
+    if (page > 0) this._regZone(zoneId, lx, py, bw, bh, { page: page - 1 });
+
+    ctx.fillStyle = '#7a5438';
+    ctx.fillText(`第 ${page + 1} / ${totalPages} 页`, mx + mw / 2, py + bh / 2 + 0.5);
+
+    ctx.fillStyle = page < totalPages - 1 ? '#e88b3a' : '#f5efe6';
+    roundRectPath(ctx, rx, py, bw, bh, 13); ctx.fill();
+    ctx.fillStyle = page < totalPages - 1 ? '#ffffff' : '#b8a590';
+    ctx.fillText('下一页', rx + bw / 2, py + bh / 2 + 0.5);
+    if (page < totalPages - 1) this._regZone(zoneId, rx, py, bw, bh, { page: page + 1 });
+    ctx.restore();
   }
 
   _drawMilestoneBar(ctx, ms, x, y, w) {
@@ -468,7 +612,7 @@ class GameUI {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const text = ms.done
-      ? '全部 10 只猫咪已集齐！'
+      ? `全部 ${BREEDS.length} 只猫咪已集齐！`
       : `距离解锁「${ms.label}」还差 ${ms.remaining} 关`;
     ctx.fillText(text, x, y);
 
@@ -476,15 +620,15 @@ class GameUI {
     ctx.fillStyle = '#a07958';
     ctx.fillText(ms.done ? 'MAX' : `${ms.current}/${ms.target}`, x + w, y);
 
-    const barY = y + 12;
-    const barH = 9;
+    const barY = y + 11;
+    const barH = 8;
     ctx.fillStyle = '#e7d7be';
-    roundRectPath(ctx, x, barY, w, barH, 4.5);
+    roundRectPath(ctx, x, barY, w, barH, 4);
     ctx.fill();
 
     const fillW = Math.max(barH, w * ms.pct);
     ctx.fillStyle = ms.done ? '#10b981' : '#ee8f38';
-    roundRectPath(ctx, x, barY, fillW, barH, 4.5);
+    roundRectPath(ctx, x, barY, fillW, barH, 4);
     ctx.fill();
     ctx.restore();
   }
@@ -502,6 +646,24 @@ class GameUI {
     const titleY = topY + this.menuRect.height / 2;
     ctx.fillText(this.devMode ? '拉长猫猫 [DEV]' : '拉长猫猫', leftX, titleY);
     this._regZone('title', leftX, topY - 4, 150, 38);
+
+    // 对局顶栏也放置 GM 入口按钮（位于标题右侧、胶囊左侧）
+    if (SHOW_GM_ENTRY) {
+      const gmX = leftX + (this.devMode ? 148 : 96);
+      const gmY = titleY - 12;
+      ctx.fillStyle = this.activeModal === 'gm' ? '#2563eb' : '#e8f0fe';
+      roundRectPath(ctx, gmX, gmY, 38, 24, 12);
+      ctx.fill();
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.fillStyle = this.activeModal === 'gm' ? '#ffffff' : '#1d4ed8';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('GM', gmX + 19, gmY + 12.5);
+      this._regZone('gm', gmX, gmY, 38, 24);
+      ctx.textAlign = 'left';
+    }
 
     const row2Y = this.menuRect.bottom + 18;
     ctx.fillStyle = '#7a5438';
@@ -773,24 +935,33 @@ class GameUI {
     }
   }
 
+  // ===== 猫咪图鉴（2 页 × 8 只 = 16 品种） =====
   _renderDexModal(ctx, core, renderer) {
     this._drawModalBackdrop(ctx);
-    const mw = Math.min(this.W - 28, 356);
-    const mh = Math.min(this.H - 110, 510);
+    const mw = Math.min(this.W - 24, 358);
+    const mh = Math.min(this.H - 96, 520);
     const mx = (this.W - mw) / 2;
     const my = (this.H - mh) / 2;
 
+    const perPage = 8;
+    const totalPages = Math.ceil(BREEDS.length / perPage);
+    if (this.dexPage >= totalPages) this.dexPage = 0;
+
     this._drawModalShell(ctx, mx, my, mw, mh, `猫咪图鉴 (${core.unlockedBreeds.size}/${BREEDS.length})`);
 
-    const cols = 2, rows = 5;
-    const gridX = mx + 14, gridY = my + 52;
-    const gridW = mw - 28, gridH = mh - 68;
+    const cols = 2, rows = 4;
+    const gridX = mx + 14, gridY = my + 50;
+    const gridW = mw - 28, gridH = mh - 100;
     const gap = 8;
     const cw = (gridW - gap) / cols;
     const ch = (gridH - gap * (rows - 1)) / rows;
 
-    BREEDS.forEach((b, idx) => {
-      const r = Math.floor(idx / cols), c = idx % cols;
+    const startIdx = this.dexPage * perPage;
+    const pageBreeds = BREEDS.slice(startIdx, startIdx + perPage);
+
+    pageBreeds.forEach((b, i) => {
+      const idx = startIdx + i;
+      const r = Math.floor(i / cols), c = i % cols;
       const cx = gridX + c * (cw + gap);
       const cy = gridY + r * (ch + gap);
       const unlocked = core.unlockedBreeds.has(idx) || this.devMode;
@@ -802,8 +973,8 @@ class GameUI {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      const imgSz = Math.min(ch - 12, 54);
-      const sp = renderer.sprites[`${b.id}_happy`];
+      const imgSz = Math.min(ch - 14, 54);
+      const sp = renderer.sprites[`${b.id}_happy`] || renderer.sprites[`${b.id}_idle`];
       if (unlocked && sp && sp.complete) {
         ctx.drawImage(sp, cx + 8, cy + (ch - imgSz) / 2, imgSz, imgSz);
       } else {
@@ -815,12 +986,14 @@ class GameUI {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = unlocked ? '#4a2e1b' : '#9e8b76';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillText(unlocked ? b.name : '未解锁猫咪', cx + imgSz + 14, cy + ch * 0.38);
+      ctx.font = 'bold 12.5px sans-serif';
+      ctx.fillText(unlocked ? b.name : '未解锁猫咪', cx + imgSz + 12, cy + ch * 0.38);
       ctx.fillStyle = '#8c674a';
       ctx.font = '11px sans-serif';
-      ctx.fillText(unlocked ? b.trait : '继续通关解锁', cx + imgSz + 14, cy + ch * 0.68);
+      ctx.fillText(unlocked ? b.trait : '继续通关解锁', cx + imgSz + 12, cy + ch * 0.68);
     });
+
+    this._renderPagerBar(ctx, mx, my + mh - 38, mw, this.dexPage, totalPages, 'dex_page');
   }
 
   _renderWinModal(ctx, core, renderer) {
@@ -850,7 +1023,6 @@ class GameUI {
     ctx.textBaseline = 'middle';
     ctx.fillText(core.mode === 'daily' ? '今日猫爪盖章成功！' : '房间 100% 铺满啦！', mx + mw / 2, my + 66);
 
-    // 本关获得小鱼干奖励徽章
     if (core.lastEarnedFish > 0) {
       const rw = 122, rx = mx + (mw - rw) / 2, ry = my + 82;
       ctx.fillStyle = '#fde7c8';
@@ -864,7 +1036,6 @@ class GameUI {
       ctx.textAlign = 'center';
     }
 
-    // 主角猫立绘（可点击轮播热梗）
     const now = Date.now();
     let catScale = 1;
     if (now < this.winCatBounceUntil) {
@@ -872,7 +1043,7 @@ class GameUI {
       catScale = 1 + Math.sin(p * Math.PI) * 0.16;
     }
     const breed = BREEDS[this.winBreedIdx] || BREEDS[0];
-    const sp = renderer.sprites[`${breed.id}_happy`];
+    const sp = renderer.sprites[`${breed.id}_happy`] || renderer.sprites[`${breed.id}_idle`];
     const catCx = mx + mw / 2;
     const catCy = my + 154;
     ctx.fillStyle = '#f5e4c8';
@@ -936,7 +1107,7 @@ class GameUI {
     ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, mx + mw / 2, my + 26);
+    ctx.fillText(title, mx + mw / 2, my + 24);
 
     const cx = mx + mw - 24, cy = my + 24;
     ctx.fillStyle = '#f2e3cc';
@@ -1022,13 +1193,13 @@ class GameUI {
     ctx.save();
     ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(cx - 6, cy - 3); ctx.lineTo(cx - 2, cy - 3); ctx.lineTo(cx + 2, cy - 6);
-    ctx.lineTo(cx + 2, cy + 6); ctx.lineTo(cx - 2, cy + 3); ctx.lineTo(cx - 6, cy + 3);
+    ctx.moveTo(cx - 5.5, cy - 2.8); ctx.lineTo(cx - 2, cy - 2.8); ctx.lineTo(cx + 2, cy - 5.5);
+    ctx.lineTo(cx + 2, cy + 5.5); ctx.lineTo(cx - 2, cy + 2.8); ctx.lineTo(cx - 5.5, cy + 2.8);
     ctx.closePath(); ctx.fill();
     if (enabled) {
-      ctx.beginPath(); ctx.arc(cx + 3, cy, 4, -0.7, 0.7); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx + 3, cy, 3.8, -0.7, 0.7); ctx.stroke();
     } else {
-      ctx.beginPath(); ctx.moveTo(cx + 4, cy - 3.5); ctx.lineTo(cx + 8.5, cy + 3.5); ctx.moveTo(cx + 8.5, cy - 3.5); ctx.lineTo(cx + 4, cy + 3.5); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + 4, cy - 3.2); ctx.lineTo(cx + 8, cy + 3.2); ctx.moveTo(cx + 8, cy - 3.2); ctx.lineTo(cx + 4, cy + 3.2); ctx.stroke();
     }
     ctx.restore();
   }
@@ -1048,16 +1219,15 @@ class GameUI {
       ctx.beginPath(); ctx.arc(cx + 1, cy + 1, 6, -Math.PI * 0.85, Math.PI * 0.45); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(cx - 7, cy - 2); ctx.lineTo(cx - 4, cy - 6); ctx.lineTo(cx - 2, cy - 1); ctx.stroke();
     } else if (icon === 'reset') {
-      ctx.beginPath(); ctx.arc(cx, cy, 6, -Math.PI * 0.4, Math.PI * 1.25); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + 2, cy - 7); ctx.lineTo(cx + 6, cy - 5); ctx.lineTo(cx + 3, cy - 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, 6, 0.3, Math.PI * 1.75); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + 3, cy - 6); ctx.lineTo(cx + 7, cy - 4); ctx.lineTo(cx + 4, cy - 1); ctx.stroke();
     } else if (icon === 'hint') {
-      ctx.beginPath(); ctx.arc(cx, cy - 2, 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy - 1.5, 5, 0, Math.PI * 2); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(cx - 2.5, cy + 5.5); ctx.lineTo(cx + 2.5, cy + 5.5); ctx.stroke();
     } else if (icon === 'next') {
-      ctx.beginPath(); ctx.moveTo(cx - 6, cy); ctx.lineTo(cx + 5, cy);
-      ctx.moveTo(cx + 1, cy - 4.5); ctx.lineTo(cx + 5.5, cy); ctx.lineTo(cx + 1, cy + 4.5); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - 5, cy); ctx.lineTo(cx + 5, cy); ctx.moveTo(cx + 1, cy - 4.5); ctx.lineTo(cx + 5.5, cy); ctx.lineTo(cx + 1, cy + 4.5); ctx.stroke();
     } else if (icon === 'lock') {
-      this._drawLockIcon(ctx, cx, cy, color);
+      this._drawLockIcon(ctx, cx, cy + 1, color);
     }
     ctx.restore();
   }

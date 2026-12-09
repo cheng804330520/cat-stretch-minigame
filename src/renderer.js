@@ -13,17 +13,30 @@ function roundRectPath(ctx, x, y, w, h, r) {
 }
 
 const BREEDS = [
-  { id: 'cat_orange',  name: '大橘猫',   trait: '贪吃圆润', body: '#f6bc7b', dark: '#de873e', outline: '#5c3b28', pattern: 'tabby' },
-  { id: 'cat_calico',  name: '三花猫',   trait: '软萌黏人', body: '#fff4e4', dark: '#eb9344', outline: '#5c3b28', pattern: 'calico' },
-  { id: 'cat_ragdoll', name: '布偶猫',   trait: '仙女长毛', body: '#f8eedf', dark: '#9e7d69', outline: '#5c3b28', pattern: 'point' },
-  { id: 'cat_british', name: '英短蓝猫', trait: '淡定发呆', body: '#8b99ad', dark: '#637185', outline: '#423938', pattern: 'solid' },
-  { id: 'cat_tuxedo',  name: '奶牛猫',   trait: '精力旺盛', body: '#3f3d42', dark: '#272529', outline: '#221a18', pattern: 'tuxedo' },
-  { id: 'cat_silver',  name: '银渐层',   trait: '精致优雅', body: '#edf0f2', dark: '#a7b0ba', outline: '#55473e', pattern: 'tabby' },
-  { id: 'cat_black',   name: '小黑猫',   trait: '神秘机灵', body: '#3a3533', dark: '#221e1d', outline: '#1b1412', pattern: 'solid' },
-  { id: 'cat_golden',  name: '金渐层',   trait: '富贵圆脸', body: '#f2c179', dark: '#d69745', outline: '#5c3b28', pattern: 'tabby' },
-  { id: 'cat_fold',    name: '白折耳',   trait: '害羞卷卷', body: '#fdf5e6', dark: '#e3cba8', outline: '#63442e', pattern: 'solid' },
-  { id: 'cat_siamese', name: '傲娇暹罗', trait: '只走直线', body: '#f2e2c8', dark: '#5e4334', outline: '#452b1e', pattern: 'straight' }
+  { id: 'cat_orange',   name: '大橘猫',     trait: '贪吃圆润', body: '#f6bc7b', dark: '#de873e', outline: '#5c3b28', pattern: 'tabby' },
+  { id: 'cat_calico',   name: '三花猫',     trait: '软萌黏人', body: '#fff4e4', dark: '#eb9344', outline: '#5c3b28', pattern: 'calico' },
+  { id: 'cat_ragdoll',  name: '布偶猫',     trait: '仙女长毛', body: '#f8eedf', dark: '#9e7d69', outline: '#5c3b28', pattern: 'point' },
+  { id: 'cat_british',  name: '英短蓝猫',   trait: '淡定发呆', body: '#8b99ad', dark: '#637185', outline: '#423938', pattern: 'solid' },
+  { id: 'cat_tuxedo',   name: '奶牛猫',     trait: '精力旺盛', body: '#3f3d42', dark: '#272529', outline: '#221a18', pattern: 'tuxedo' },
+  { id: 'cat_silver',   name: '银渐层',     trait: '精致优雅', body: '#edf0f2', dark: '#a7b0ba', outline: '#55473e', pattern: 'tabby' },
+  { id: 'cat_black',    name: '小黑猫',     trait: '神秘机灵', body: '#3a3533', dark: '#221e1d', outline: '#1b1412', pattern: 'solid' },
+  { id: 'cat_golden',   name: '金渐层',     trait: '富贵圆脸', body: '#f2c179', dark: '#d69745', outline: '#5c3b28', pattern: 'tabby' },
+  { id: 'cat_fold',     name: '白折耳',     trait: '害羞卷卷', body: '#fdf5e6', dark: '#e3cba8', outline: '#63442e', pattern: 'solid' },
+  { id: 'cat_siamese',  name: '傲娇暹罗',   trait: '只走直线', body: '#f2e2c8', dark: '#5e4334', outline: '#452b1e', pattern: 'straight' },
+  { id: 'cat_maine',    name: '缅因猫',     trait: '温柔巨人', body: '#a88463', dark: '#6c4f37', outline: '#453020', pattern: 'tabby', singleSprite: true },
+  { id: 'cat_munchkin', name: '曼基康矮脚', trait: '短腿萌神', body: '#f5d4a6', dark: '#d89b56', outline: '#5c3b28', pattern: 'calico', singleSprite: true },
+  { id: 'cat_devon',    name: '德文卷毛',   trait: '大耳精灵', body: '#efe5d8', dark: '#bca996', outline: '#5a4638', pattern: 'point', singleSprite: true },
+  { id: 'cat_russian',  name: '俄罗斯蓝猫', trait: '银蓝贵族', body: '#7e8fa3', dark: '#546477', outline: '#353e4a', pattern: 'solid', singleSprite: true },
+  { id: 'cat_garfield', name: '加菲猫',     trait: '扁脸躺平', body: '#f09b4c', dark: '#c96c22', outline: '#5c3419', pattern: 'tabby', singleSprite: true },
+  { id: 'cat_lihua',    name: '中华狸花猫', trait: '捕鼠冠军', body: '#9b8d79', dark: '#594e40', outline: '#332b22', pattern: 'tabby', singleSprite: true }
 ];
+
+const NON_STRAIGHT_BREEDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+function getBoardBreedIndex(idx, breedOffset, straight) {
+  if (straight) return 9;
+  const pos = (idx + (breedOffset || 0)) % NON_STRAIGHT_BREEDS.length;
+  return NON_STRAIGHT_BREEDS[pos];
+}
 
 const ROOMS = [
   { name: '客厅木地板', bg: '#e8cfa9', rim: '#cfa97a', cell: '#f9efe0', border: '#e1c9a5', grain: 'rgba(176,126,74,0.13)' },
@@ -47,9 +60,16 @@ class GameRenderer {
 
   _loadSprites() {
     BREEDS.forEach(b => {
-      ['idle', 'stretch', 'happy'].forEach(e => {
-        this.sprites[`${b.id}_${e}`] = this.platform.createImage(`assets/sprites/${b.id}_${e}.png`);
-      });
+      if (b.singleSprite) {
+        const img = this.platform.createImage(`assets/sprites/${b.id}.png`);
+        this.sprites[`${b.id}_idle`] = img;
+        this.sprites[`${b.id}_stretch`] = img;
+        this.sprites[`${b.id}_happy`] = img;
+      } else {
+        ['idle', 'stretch', 'happy'].forEach(e => {
+          this.sprites[`${b.id}_${e}`] = this.platform.createImage(`assets/sprites/${b.id}_${e}.png`);
+        });
+      }
     });
     ['prop_yarn', 'prop_fish', 'prop_bag'].forEach(k => {
       this.sprites[k] = this.platform.createImage(`assets/sprites/${k}.png`);
@@ -478,7 +498,7 @@ class GameRenderer {
 
   _drawCat(ctx, core, n, idx, ox, oy, cell, now) {
     const p = core.paths[idx];
-    const breed = n.straight ? BREEDS[9] : BREEDS[(idx + (core.level.breedOffset || 0)) % 9];
+    const breed = BREEDS[getBoardBreedIndex(idx, core.level.breedOffset || 0, n.straight)];
     const strokeW = cell * 0.68;
     const isComplete = !n.mystery && p.length === n.target;
     const isSleepy = core.isSleepyLocked(idx);
@@ -792,4 +812,4 @@ class GameRenderer {
   }
 }
 
-module.exports = { GameRenderer, BREEDS, ROOMS, roundRectPath };
+module.exports = { GameRenderer, BREEDS, ROOMS, roundRectPath, getBoardBreedIndex };

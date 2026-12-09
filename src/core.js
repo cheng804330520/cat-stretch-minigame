@@ -1,5 +1,6 @@
 // PichattoCore: 零 DOM 依赖纯逻辑核心层（v1.3 含滑溜冰面、猫爪开关门、小鱼干经济与猫窝家具存档）
 const { MILESTONES } = require('./quotes');
+const { getBoardBreedIndex } = require('./renderer');
 
 class PichattoCore {
   constructor(platform, audio, hooks) {
@@ -109,7 +110,7 @@ class PichattoCore {
   getLeadBreedIdx() {
     if (!this.level || !this.level.nodes || !this.level.nodes.length) return 0;
     const n = this.level.nodes[0];
-    return n.straight ? 9 : ((this.level.breedOffset || 0) % 9);
+    return getBoardBreedIndex(0, this.level.breedOffset || 0, n.straight);
   }
 
   loadLevel(lvlObj, idx = 0, mode = 'main', dailyDate = '') {
@@ -603,7 +604,7 @@ class PichattoCore {
 
     const prevBreedsCount = this.unlockedBreeds.size;
     this.level.nodes.forEach((n, idx) => {
-      const bIdx = n.straight ? 9 : ((idx + (this.level.breedOffset || 0)) % 9);
+      const bIdx = getBoardBreedIndex(idx, this.level.breedOffset || 0, n.straight);
       this.unlockedBreeds.add(bIdx);
     });
 
@@ -644,6 +645,77 @@ class PichattoCore {
 
     const newlyUnlocked = this.unlockedBreeds.size > prevBreedsCount;
     if (this.hooks.onWin) this.hooks.onWin({ stars, retracts: this.retractCount, mode: this.mode, newlyUnlocked, earned });
+  }
+
+  // ===== GM 工程调试接口 =====
+  gmAddFish(delta) {
+    this.fishCoins = Math.max(0, (this.fishCoins || 0) + delta);
+    this.platform.setStorage('cat_stretch_fish', this.fishCoins);
+    return this.fishCoins;
+  }
+
+  gmSetFish(val) {
+    this.fishCoins = Math.max(0, val);
+    this.platform.setStorage('cat_stretch_fish', this.fishCoins);
+    return this.fishCoins;
+  }
+
+  gmAddHints(delta) {
+    this.freeHintsLeft = Math.max(0, (this.freeHintsLeft || 0) + delta);
+    return this.freeHintsLeft;
+  }
+
+  gmUnlockAllLevels(totalLevels) {
+    for (let id = 1; id <= totalLevels; id++) {
+      this.clearedLevels.add(id);
+      if (!this.levelStars[id]) this.levelStars[id] = 3;
+    }
+    this.platform.setStorage('cat_stretch_cleared', [...this.clearedLevels]);
+    this.platform.setStorage('cat_stretch_stars', this.levelStars);
+    this._syncMilestoneBreeds();
+  }
+
+  gmUnlockAllBreeds(totalBreeds) {
+    for (let i = 0; i < totalBreeds; i++) this.unlockedBreeds.add(i);
+    this.platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
+  }
+
+  gmBuyAllDecor(decorItems) {
+    decorItems.forEach(it => {
+      this.ownedDecor.add(it.id);
+      this.placedDecor.add(it.id);
+    });
+    this.platform.setStorage('cat_stretch_owned_decor', [...this.ownedDecor]);
+    this.platform.setStorage('cat_stretch_placed_decor', [...this.placedDecor]);
+  }
+
+  gmInstantWin() {
+    if (!this.level || this.won) return false;
+    this.paths = this.level.nodes.map(n => n.sol.map(([r, c]) => [r, c]));
+    this.retractCount = 0;
+    this._triggerWin();
+    return true;
+  }
+
+  gmResetStorage() {
+    this.clearedLevels = new Set();
+    this.levelStars = {};
+    this.unlockedBreeds = new Set([0, 1, 2]);
+    this.dailyStats = { streak: 0, lastDate: '' };
+    this.dailyDates = new Set();
+    this.fishCoins = 15;
+    this.freeHintsLeft = 3;
+    this.ownedDecor = new Set();
+    this.placedDecor = new Set();
+    this.platform.setStorage('cat_stretch_cleared', []);
+    this.platform.setStorage('cat_stretch_stars', {});
+    this.platform.setStorage('cat_stretch_breeds', [0, 1, 2]);
+    this.platform.setStorage('cat_stretch_daily', this.dailyStats);
+    this.platform.setStorage('cat_stretch_daily_dates', []);
+    this.platform.setStorage('cat_stretch_fish', 15);
+    this.platform.setStorage('cat_stretch_owned_decor', []);
+    this.platform.setStorage('cat_stretch_placed_decor', []);
+    this.platform.setStorage('cat_stretch_current_idx', 0);
   }
 }
 

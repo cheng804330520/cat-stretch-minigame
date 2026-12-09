@@ -1,8 +1,9 @@
-// 拉长猫猫 · 微信小游戏原生入口 (v1.3 含「我的猫窝」小鱼干装扮、滑溜冰面与猫爪开关门)
+// 拉长猫猫 · 微信小游戏原生入口 (v1.4 全身互动猫窝养成、12 件互动家具、16 品种猫与 GM 工程调试面板)
 const PlatformAdapter = require('./src/platform');
 const AudioEngine = require('./src/audio');
 const PichattoCore = require('./src/core');
-const { GameRenderer } = require('./src/renderer');
+const { GameRenderer, BREEDS } = require('./src/renderer');
+const { DECOR_ITEMS } = require('./src/home_decor');
 const GameUI = require('./src/ui');
 const LEVELS = require('./src/levels');
 
@@ -108,15 +109,77 @@ function hitBoard(x, y) {
   return { r, c };
 }
 
-function handleZoneAction(z) {
+function handleGmCommand(payload) {
+  if (!payload) return;
+  const cmd = payload.cmd;
+  audio.playClick();
+  if (cmd === 'jump') {
+    enterMainLevel(payload.idx);
+    ui.showToast(`GM：已跳转至第 ${core.levelIdx + 1} 关`, 1500);
+  } else if (cmd === 'jump_rel') {
+    const next = Math.max(0, Math.min(LEVELS.length - 1, core.levelIdx + payload.delta));
+    enterMainLevel(next);
+    ui.showToast(`GM：已跳转至第 ${next + 1} 关`, 1400);
+  } else if (cmd === 'unlock_levels') {
+    core.gmUnlockAllLevels(LEVELS.length);
+    ui.devMode = true;
+    ui.showToast(`GM：已解锁全部 ${LEVELS.length} 关！`, 1600);
+  } else if (cmd === 'add_hints') {
+    const left = core.gmAddHints(payload.delta);
+    ui.showToast(`GM：免费提示已增至 ${left} 次`, 1400);
+  } else if (cmd === 'instant_win') {
+    ui.activeModal = null;
+    if (ui.scene !== 'play') ui.scene = 'play';
+    const ok = core.gmInstantWin();
+    if (!ok) ui.showToast('当前关卡已处于通关状态', 1300);
+  } else if (cmd === 'toggle_dev') {
+    ui.devMode = !ui.devMode;
+    ui.showToast(ui.devMode ? 'GM：已开启 DEV 自由跳关' : 'GM：已关闭 DEV 模式', 1400);
+  } else if (cmd === 'add_fish') {
+    const cur = core.gmAddFish(payload.delta);
+    ui.showToast(`GM：小鱼干已增至 ${cur}`, 1400);
+  } else if (cmd === 'set_fish') {
+    core.gmSetFish(payload.val);
+    ui.showToast(`GM：小鱼干已设为 ${payload.val}`, 1400);
+  } else if (cmd === 'unlock_breeds') {
+    core.gmUnlockAllBreeds(BREEDS.length);
+    ui.showToast(`GM：已解锁全部 ${BREEDS.length} 个猫咪品种！`, 1600);
+  } else if (cmd === 'buy_all_decor') {
+    core.gmBuyAllDecor(DECOR_ITEMS);
+    ui.showToast(`GM：已购入并摆放全部 ${DECOR_ITEMS.length} 件家具！`, 1600);
+  } else if (cmd === 'reset_all') {
+    core.gmResetStorage();
+    ui.devMode = false;
+    core.loadLevel(LEVELS[0], 0, 'main');
+    ui.activeModal = null;
+    ui.scene = 'home';
+    ui.showToast('GM：所有本地存档已重置', 1600);
+  }
+}
+
+function handleZoneAction(z, tapX, tapY) {
   if (!z) return false;
   if (z.id === 'title') {
     ui.handleTitleTap();
     return true;
   }
+  if (z.id === 'gm') {
+    audio.playClick();
+    ui.activeModal = ui.activeModal === 'gm' ? null : 'gm';
+    return true;
+  }
+  if (z.id === 'gm_action') {
+    handleGmCommand(z.payload);
+    return true;
+  }
   if (z.id === 'home_cat') {
     audio.playStep(4);
     ui.tapHomeCat(z.payload.breedIdx);
+    return true;
+  }
+  if (z.id === 'home_floor') {
+    audio.playStep(2);
+    ui.tapHomeFloor(tapX, tapY, z.payload.roomRect);
     return true;
   }
   if (z.id === 'home_play') {
@@ -133,6 +196,16 @@ function handleZoneAction(z) {
   if (z.id === 'decor') {
     audio.playClick();
     ui.activeModal = ui.activeModal === 'decor' ? null : 'decor';
+    return true;
+  }
+  if (z.id === 'decor_page') {
+    audio.playClick();
+    ui.decorPage = z.payload.page;
+    return true;
+  }
+  if (z.id === 'dex_page') {
+    audio.playClick();
+    ui.dexPage = z.payload.page;
     return true;
   }
   if (z.id === 'decor_action') {
@@ -260,7 +333,7 @@ wx.onTouchStart((e) => {
 
   const z = ui.hitTest(x, y);
   if (z) {
-    handleZoneAction(z);
+    handleZoneAction(z, x, y);
     return;
   }
   if (ui.scene !== 'play' || ui.activeModal) return;
