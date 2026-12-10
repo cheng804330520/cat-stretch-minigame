@@ -135,6 +135,30 @@ class AudioEngine {
     this.platform.vibrate('medium');
   }
 
+
+  // 沿路吃到金小鱼干：清脆金币叮当
+  playPickup() {
+    this._tone(987.77, 1318.51, 0.11, 'sine', 0.13, 0);
+    this._tone(1318.51, 1567.98, 0.16, 'triangle', 0.10, 0.055);
+    this.platform.vibrate('light');
+  }
+
+  // 连续不撤回拉满 Combo 升调和弦
+  playCombo(combo) {
+    const shift = Math.pow(1.06, Math.min(6, Math.max(0, (combo || 2) - 2)));
+    const freqs = [523.25, 659.25, 783.99, 1046.5];
+    freqs.forEach((f, i) => {
+      this._tone(f * shift, f * shift * 1.01, 0.18, 'triangle', 0.12, i * 0.045);
+    });
+    this.platform.vibrate('medium');
+  }
+
+  // 最后一只猫绝杀自动吸入滑音
+  playSlurp(stepIdx) {
+    const f = this.scale[Math.min(stepIdx % this.scale.length, this.scale.length - 1)] * 1.12;
+    this._tone(f, f * 1.06, 0.085, 'sine', 0.11, 0);
+  }
+
   playClick() {
     this._tone(480, 560, 0.055, 'sine', 0.07);
   }

@@ -51,6 +51,9 @@ class GameRenderer {
     this.sprites = {};
     this._loadSprites();
     this.particles = [];
+    this.floatingTexts = [];
+    this.flyingCoins = [];
+    this.visTips = {};
     this.nodeBounce = {};
     this.winWaveStart = 0;
     this.winWaveActive = false;
@@ -79,10 +82,38 @@ class GameRenderer {
 
   resetEffects() {
     this.particles = [];
+    this.floatingTexts = [];
+    this.flyingCoins = [];
+    this.visTips = {};
     this.nodeBounce = {};
     this.winWaveStart = 0;
     this.winWaveActive = false;
     this.winModalReady = false;
+  }
+
+  spawnFloatingText(x, y, text, color = '#d97706') {
+    this.floatingTexts.push({
+      x, y, text, color,
+      vy: -1.15,
+      alpha: 1,
+      scale: 0.75,
+      age: 0,
+      maxAge: 52
+    });
+  }
+
+  spawnFlyingCoins(fromX, fromY, count = 10) {
+    for (let i = 0; i < count; i++) {
+      this.flyingCoins.push({
+        sx: fromX + (Math.random() - 0.5) * 90,
+        sy: fromY + (Math.random() - 0.5) * 70,
+        tx: 64,
+        ty: 28,
+        t: -i * 0.06,
+        dur: 0.72 + Math.random() * 0.25,
+        arc: -45 - Math.random() * 55
+      });
+    }
   }
 
   triggerBounce(nodeIdx, amp = 0.13, dur = 150) {
@@ -116,6 +147,7 @@ class GameRenderer {
     this.winWaveStart = Date.now();
     this.winWaveActive = true;
     this.winModalReady = false;
+    this.spawnFlyingCoins(geo.boardX + geo.boardSize / 2, geo.boardY + geo.boardSize / 2, 10);
     core.paths.forEach((p, idx) => {
       const [hr, hc] = p[p.length - 1];
       const hx = geo.ox + (hc + 0.5) * geo.cell;
@@ -267,6 +299,11 @@ class GameRenderer {
       this._drawPortals(ctx, lvl.portals, ox, oy, cell);
     }
 
+    // 5.5 沿路闪亮金鱼干拾取物
+    if (lvl.pickups && lvl.pickups.length > 0) {
+      this._drawPickups(ctx, core, lvl.pickups, ox, oy, cell);
+    }
+
     // 6. 渲染所有猫咪
     lvl.nodes.forEach((n, idx) => {
       this._drawCat(ctx, core, n, idx, ox, oy, cell, now);
@@ -282,8 +319,10 @@ class GameRenderer {
       this._drawLv1Tutorial(ctx, lvl.nodes[0].sol, ox, oy, cell);
     }
 
-    // 9. 粒子
+    // 9. 粒子、飘字与结算飞币
     this._updateAndDrawParticles(ctx);
+    this._updateAndDrawFloatingTexts(ctx);
+    this._updateAndDrawFlyingCoins(ctx);
   }
 
   _drawIceTileDetail(ctx, x, y, s, rad) {
@@ -525,13 +564,50 @@ class GameRenderer {
       this._drawWaggingTail(ctx, sx, sy, p, cell, breed, idx);
     }
 
-    segments.forEach(seg => {
-      if (seg.length < 2) return;
+    // 计算 60fps 平滑插值猫头坐标 + 手指微跟手弹性牵引（彻底消除跳格顿挫！）
+    const [hr, hc] = p[p.length - 1];
+    const targetHx = ox + (hc + 0.5) * cell;
+    const targetHy = oy + (hr + 0.5) * cell;
+    let pullX = 0, pullY = 0, pullRatio = 0;
+    if (core.isDragging && core.activeNode === idx && core.hasDragPx && !core.won) {
+      const ddx = core.dragPxX - targetHx;
+      const ddy = core.dragPxY - targetHy;
+      const dist = Math.hypot(ddx, ddy);
+      if (dist > 1) {
+        const maxPull = cell * 0.28;
+        const mag = maxPull * (1 - Math.exp(-dist / (cell * 0.55)));
+        pullX = (ddx / dist) * mag;
+        pullY = (ddy / dist) * mag;
+        pullRatio = mag / maxPull;
+      }
+    }
+    const goalX = targetHx + pullX;
+    const goalY = targetHy + pullY;
+    let vt = this.visTips[idx];
+    if (!vt || Math.hypot(goalX - vt.x, goalY - vt.y) > cell * 2.3) {
+      vt = { x: goalX, y: goalY };
+      this.visTips[idx] = vt;
+    } else {
+      vt.x += (goalX - vt.x) * 0.44;
+      vt.y += (goalY - vt.y) * 0.44;
+    }
+    const dynStrokeW = strokeW * (1 - pullRatio * 0.11);
+
+    segments.forEach((seg, segIdx) => {
+      const isLastSeg = (segIdx === segments.length - 1);
+      const stretchedFromStart = isLastSeg && seg.length === 1 && Math.hypot(vt.x - sx, vt.y - sy) > 2.5;
+      if (seg.length < 2 && !stretchedFromStart) return;
       const trace = (dy = 0) => {
         ctx.beginPath();
+        if (stretchedFromStart) {
+          ctx.moveTo(sx, sy + dy);
+          ctx.lineTo(vt.x, vt.y + dy);
+          return;
+        }
         seg.forEach(([r, c], k) => {
-          const px = ox + (c + 0.5) * cell;
-          const py = oy + (r + 0.5) * cell + dy;
+          const isTip = isLastSeg && k === seg.length - 1;
+          const px = isTip ? vt.x : (ox + (c + 0.5) * cell);
+          const py = (isTip ? vt.y : (oy + (r + 0.5) * cell)) + dy;
           if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         });
       };
@@ -540,26 +616,26 @@ class GameRenderer {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = 'rgba(74, 46, 27, 0.16)';
-      ctx.lineWidth = strokeW + 6;
+      ctx.lineWidth = dynStrokeW + 6;
       trace(3.5); ctx.stroke();
 
       ctx.strokeStyle = breed.outline;
-      ctx.lineWidth = strokeW + 5;
+      ctx.lineWidth = dynStrokeW + 5;
       trace(0); ctx.stroke();
 
       ctx.strokeStyle = breed.body;
-      ctx.lineWidth = strokeW;
+      ctx.lineWidth = dynStrokeW;
       trace(0); ctx.stroke();
 
       if (breed.pattern === 'tabby' || breed.pattern === 'calico') {
         ctx.strokeStyle = breed.dark;
-        ctx.lineWidth = strokeW * 0.24;
+        ctx.lineWidth = dynStrokeW * 0.24;
         ctx.setLineDash(breed.pattern === 'tabby' ? [4, 10] : [8, 14]);
         trace(0); ctx.stroke();
         ctx.setLineDash([]);
       } else if (breed.pattern === 'tuxedo') {
         ctx.strokeStyle = '#f8f6f2';
-        ctx.lineWidth = strokeW * 0.36;
+        ctx.lineWidth = dynStrokeW * 0.36;
         trace(0); ctx.stroke();
       } else if (breed.pattern === 'straight') {
         ctx.strokeStyle = breed.dark;
@@ -570,8 +646,8 @@ class GameRenderer {
       }
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-      ctx.lineWidth = strokeW * 0.18;
-      trace(-strokeW * 0.14); ctx.stroke();
+      ctx.lineWidth = dynStrokeW * 0.18;
+      trace(-dynStrokeW * 0.14); ctx.stroke();
       ctx.restore();
     });
 
@@ -583,9 +659,8 @@ class GameRenderer {
       }
     }
 
-    const [hr, hc] = p[p.length - 1];
-    let hx = ox + (hc + 0.5) * cell;
-    const hy = oy + (hr + 0.5) * cell;
+    let hx = vt.x;
+    const hy = vt.y;
 
     if (core.errorNodeIdx === idx && now < core.errorUntil) {
       const t = (core.errorUntil - now) / 420;
@@ -798,6 +873,92 @@ class GameRenderer {
         ctx.beginPath(); ctx.moveTo(-s * 0.7, 0); ctx.lineTo(-s * 1.35, -s * 0.45); ctx.lineTo(-s * 1.35, s * 0.45); ctx.closePath(); ctx.fill();
       }
       ctx.restore();
+    }
+  }
+
+  _drawPickups(ctx, core, pickups, ox, oy, cell) {
+    const bob = Math.sin(this.tick * 0.11) * 2.5;
+    const pulse = 0.24 + 0.12 * Math.sin(this.tick * 0.14);
+    for (const [r, c] of pickups) {
+      if (core.collectedPickups.has(`${r},${c}`)) continue;
+      const cx = ox + (c + 0.5) * cell;
+      const cy = oy + (r + 0.5) * cell + bob;
+      const sz = Math.min(13, cell * 0.24);
+      ctx.save();
+      ctx.fillStyle = `rgba(251, 191, 36, ${pulse.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, sz * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.ellipse(sz * 0.12, 0, sz * 0.72, sz * 0.40, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-sz * 0.4, 0);
+      ctx.lineTo(-sz * 0.95, -sz * 0.42);
+      ctx.lineTo(-sz * 0.95, sz * 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.arc(sz * 0.44, -sz * 0.08, sz * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _updateAndDrawFloatingTexts(ctx) {
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.age += 1;
+      ft.y += ft.vy;
+      ft.vy *= 0.96;
+      ft.scale += (1.05 - ft.scale) * 0.22;
+      ft.alpha = ft.age > ft.maxAge * 0.6
+        ? Math.max(0, 1 - (ft.age - ft.maxAge * 0.6) / (ft.maxAge * 0.4))
+        : 1;
+      if (ft.age >= ft.maxAge) {
+        this.floatingTexts.splice(i, 1);
+        continue;
+      }
+      ctx.save();
+      ctx.globalAlpha = ft.alpha;
+      ctx.translate(ft.x, ft.y);
+      ctx.scale(ft.scale, ft.scale);
+      ctx.font = 'bold 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#fffdf8';
+      ctx.strokeText(ft.text, 0, 0);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  _updateAndDrawFlyingCoins(ctx) {
+    for (let i = this.flyingCoins.length - 1; i >= 0; i--) {
+      const fc = this.flyingCoins[i];
+      fc.t += 0.032;
+      if (fc.t < 0) continue;
+      const p = Math.min(1, fc.t / fc.dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      const cx = fc.sx + (fc.tx - fc.sx) * ease;
+      const cy = fc.sy + (fc.ty - fc.sy) * ease + Math.sin(p * Math.PI) * fc.arc;
+      ctx.save();
+      ctx.globalAlpha = 1 - p * 0.35;
+      ctx.translate(cx, cy);
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.ellipse(1, 0, 7, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-4, 0); ctx.lineTo(-9, -4); ctx.lineTo(-9, 4); ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      if (p >= 1) this.flyingCoins.splice(i, 1);
     }
   }
 

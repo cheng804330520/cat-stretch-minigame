@@ -34,7 +34,20 @@ class PichattoCore {
     // 持久化进度
     this.clearedLevels = new Set(platform.getStorage('cat_stretch_cleared', []));
     this.levelStars = platform.getStorage('cat_stretch_stars', {});
-    this.unlockedBreeds = new Set(platform.getStorage('cat_stretch_breeds', [0, 1, 2]));
+    const rawBreeds = platform.getStorage('cat_stretch_breeds', [0, 1, 2]);
+    const cleanBreeds = Array.isArray(rawBreeds)
+      ? rawBreeds.filter(x => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x < 16)
+      : [0, 1, 2];
+    this.unlockedBreeds = new Set(cleanBreeds.length ? cleanBreeds : [0, 1, 2]);
+    if (Array.isArray(rawBreeds) && cleanBreeds.length !== rawBreeds.length) {
+      platform.setStorage('cat_stretch_breeds', [...this.unlockedBreeds]);
+    }
+    this.dragPxX = 0;
+    this.dragPxY = 0;
+    this.hasDragPx = false;
+    this.comboCount = 0;
+    this.collectedPickups = new Set();
+    this.slurpTimer = null;
     this.dailyStats = platform.getStorage('cat_stretch_daily', { streak: 0, lastDate: '' });
     this.dailyDates = new Set(platform.getStorage('cat_stretch_daily_dates', []));
 
@@ -135,6 +148,10 @@ class PichattoCore {
     this.errorNodeIdx = -1;
     this.errorUntil = 0;
     this.lastEarnedFish = 0;
+    this.comboCount = 0;
+    this.collectedPickups = new Set();
+    this.hasDragPx = false;
+    this._cancelAutoSlurp();
     this.platform.reportEvent('level_start', { level_id: lvlObj.id, mode });
     if (this.hooks.onLevelLoaded) this.hooks.onLevelLoaded(lvlObj, idx, mode);
   }
@@ -293,8 +310,112 @@ class PichattoCore {
     return { ok: true };
   }
 
+  setDragPx(x, y) {
+    this.dragPxX = x;
+    this.dragPxY = y;
+    this.hasDragPx = true;
+  }
+
+  _cancelAutoSlurp() {
+    if (this.slurpTimer) {
+      clearInterval(this.slurpTimer);
+      this.slurpTimer = null;
+    }
+  }
+
+  _collectPickupAt(r, c) {
+    const pickups = this.level && this.level.pickups;
+    if (!pickups || !pickups.length) return;
+    const key = `${r},${c}`;
+    if (this.collectedPickups.has(key)) return;
+    if (pickups.some(([pr, pc]) => pr === r && pc === c)) {
+      this.collectedPickups.add(key);
+      const reward = 3;
+      this.fishCoins += reward;
+      this.platform.setStorage('cat_stretch_fish', this.fishCoins);
+      if (this.audio && this.audio.playPickup) this.audio.playPickup();
+      if (this.hooks.onPickup) this.hooks.onPickup(r, c, reward);
+    }
+  }
+
+  // 绝杀自动吸入：当只剩最后 1 只未满猫且剩余空格构成唯一单通道时，自动哧溜滑满通关！
+  _tryAutoSlurpLastCat() {
+    if (this.won || this.slurpTimer || !this.level) return false;
+    const unfinished = [];
+    for (let i = 0; i < this.level.nodes.length; i++) {
+      const n = this.level.nodes[i], p = this.paths[i];
+      if (n.mystery) {
+        if (p.length < 2) unfinished.push(i);
+      } else if (p.length < n.target) {
+        unfinished.push(i);
+      }
+    }
+    if (unfinished.length !== 1) return false;
+    const idx = unfinished[0];
+    const node = this.level.nodes[idx];
+    if (node.mystery || this.isSleepyLocked(idx)) return false;
+
+    const p = this.paths[idx];
+    const need = node.target - p.length;
+    if (need <= 0 || need > 10) return false;
+
+    // 模拟推演：检查剩余路径是否每一步都只有一个唯一合法邻居（零分叉）
+    const simPath = p.map(([r, c]) => [r, c]);
+    const simOcc = new Set();
+    for (const op of this.paths) for (const [r, c] of op) simOcc.add(`${r},${c}`);
+    const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    const forcedSteps = [];
+
+    for (let s = 0; s < need; s++) {
+      const [lr, lc] = simPath[simPath.length - 1];
+      const arrow = this.getArrow(lr, lc);
+      const cands = [];
+      for (const [dr, dc] of dirs) {
+        const nr = lr + dr, nc = lc + dc;
+        if (nr < 0 || nr >= this.level.rows || nc < 0 || nc >= this.level.cols) continue;
+        if (this.isBlockedCell(nr, nc) || this.isGateLocked(nr, nc)) continue;
+        if (simOcc.has(`${nr},${nc}`)) continue;
+        if (arrow && !this.checkArrowDir(arrow.dir, dr, dc)) continue;
+        if (node.straight && simPath.length >= 2) {
+          const bdr = simPath[1][0] - simPath[0][0], bdc = simPath[1][1] - simPath[0][1];
+          if (dr !== bdr || dc !== bdc) continue;
+        }
+        cands.push([nr, nc]);
+      }
+      if (cands.length !== 1) return false;
+      const [nr, nc] = cands[0];
+      simPath.push([nr, nc]);
+      simOcc.add(`${nr},${nc}`);
+      forcedSteps.push([nr, nc]);
+    }
+    // 校验终点不在箭头上
+    const [er, ec] = simPath[simPath.length - 1];
+    if (this.getArrow(er, ec)) return false;
+
+    // 启动 60ms/格 绝杀吸入动画！
+    this.isDragging = false;
+    this.activeNode = -1;
+    this.hasDragPx = false;
+    let stepCursor = 0;
+    if (this.hooks.onAutoSlurpStart) this.hooks.onAutoSlurpStart(idx);
+    this.slurpTimer = setInterval(() => {
+      if (this.won || stepCursor >= forcedSteps.length) {
+        this._cancelAutoSlurp();
+        return;
+      }
+      const [nr, nc] = forcedSteps[stepCursor++];
+      const res = this._trySingleStep(idx, nr, nc, true);
+      if (!res.ok) {
+        this._cancelAutoSlurp();
+        return;
+      }
+      if (this.audio && this.audio.playSlurp) this.audio.playSlurp(stepCursor);
+    }, 60);
+    return true;
+  }
+
   pointerDownCell(r, c) {
-    if (this.won) return;
+    if (this.won || this.slurpTimer) return;
     const occ = this.getOccupant(r, c);
     if (!occ || this.lockedNodes.has(occ.nodeIdx)) return;
     if (this.isSleepyLocked(occ.nodeIdx)) {
@@ -314,7 +435,7 @@ class PichattoCore {
     if (occ.stepIdx === 0 && path.length > 1) {
       this.paths[occ.nodeIdx] = [[path[0][0], path[0][1]]];
       this.dragChanged = true;
-      this.retractCount += 1;
+      this.retractCount += 1; this.comboCount = 0;
       if (this.audio) this.audio.playBack();
       if (this.hooks.onBack) this.hooks.onBack(occ.nodeIdx);
       return;
@@ -322,13 +443,13 @@ class PichattoCore {
     if (occ.stepIdx < path.length - 1) {
       this.paths[occ.nodeIdx] = path.slice(0, occ.stepIdx + 1);
       this.dragChanged = true;
-      this.retractCount += 1;
+      this.retractCount += 1; this.comboCount = 0;
       if (this.audio) this.audio.playBack();
       if (this.hooks.onBack) this.hooks.onBack(occ.nodeIdx);
     }
   }
 
-  _trySingleStep(nodeIdx, nr, nc) {
+  _trySingleStep(nodeIdx, nr, nc, isSlurp = false) {
     const path = this.paths[nodeIdx];
     const node = this.level.nodes[nodeIdx];
     const [prevR, prevC] = path[path.length - 1];
@@ -342,6 +463,7 @@ class PichattoCore {
     this.dragChanged = true;
     this.hasMovedInLevel = true;
     if (this.highlightedHintNode === nodeIdx) this.highlightedHintNode = -1;
+    this._collectPickupAt(nr, nc);
 
     // 1. 猫爪开关检测
     const swHit = this.getSwitchAt(nr, nc);
@@ -355,6 +477,7 @@ class PichattoCore {
     let jumped = false;
     if (partner && !this.getOccupant(partner[0], partner[1]) && (node.mystery || path.length < node.target)) {
       path.push([partner[0], partner[1]]);
+      this._collectPickupAt(partner[0], partner[1]);
       this.portalHoldCell = [nr, nc];
       jumped = true;
       if (this.audio) this.audio.playPortal();
@@ -372,6 +495,7 @@ class PichattoCore {
         const nextR = curR + dr, nextC = curC + dc;
         if (!this.canStepTo(nodeIdx, nextR, nextC).ok) break;
         path.push([nextR, nextC]);
+        this._collectPickupAt(nextR, nextC);
         slid += 1;
         curR = nextR;
         curC = nextC;
@@ -388,16 +512,32 @@ class PichattoCore {
     }
 
     const tip = path[path.length - 1];
+    let justCompleted = false;
     if (!node.mystery && path.length === node.target) {
-      if (this.audio) this.audio.playNodeComplete();
+      justCompleted = true;
+      this.comboCount += 1;
+      if (this.comboCount >= 2) {
+        const bonus = this.comboCount * 2;
+        this.fishCoins += bonus;
+        this.platform.setStorage('cat_stretch_fish', this.fishCoins);
+        if (this.audio && this.audio.playCombo) this.audio.playCombo(this.comboCount);
+        if (this.hooks.onCombo) this.hooks.onCombo(this.comboCount, tip[0], tip[1], bonus);
+      } else {
+        if (this.audio) this.audio.playNodeComplete();
+      }
       if (this.hooks.onNodeComplete) this.hooks.onNodeComplete(nodeIdx, tip[0], tip[1]);
-    } else if (!jumped && slid === 0 && !(swHit && !swBefore)) {
+    } else if (!isSlurp && !jumped && slid === 0 && !(swHit && !swBefore)) {
       if (this.audio) this.audio.playStep(path.length);
       if (this.hooks.onStep) this.hooks.onStep(nodeIdx, path.length);
     }
 
     this._checkSleepyWakes(sleepyBefore);
-    if (this._checkWin()) this._triggerWin();
+    if (this._checkWin()) {
+      this._cancelAutoSlurp();
+      this._triggerWin();
+    } else if (justCompleted && !isSlurp) {
+      this._tryAutoSlurpLastCat();
+    }
     return { ok: true };
   }
 
@@ -415,6 +555,7 @@ class PichattoCore {
       path.pop();
       this.portalHoldCell = null;
       this.dragChanged = true;
+      this.comboCount = 0;
       if (this.audio) this.audio.playBack();
       if (this.hooks.onBack) this.hooks.onBack(nodeIdx);
       return;
@@ -427,28 +568,48 @@ class PichattoCore {
       if (pp && pp[0] === popped[0] && pp[1] === popped[1] && path.length >= 2) path.pop();
       this.portalHoldCell = null;
       this.dragChanged = true;
+      this.comboCount = 0;
       if (this.audio) this.audio.playBack();
       if (this.hooks.onBack) this.hooks.onBack(nodeIdx);
       return;
     }
 
-    const dr = nr - lr, dc = nc - lc;
-    if (Math.abs(dr) === 1 && Math.abs(dc) === 1) {
-      const candidates = [[lr, nc], [nr, lc]];
-      const validBridges = candidates.filter(([br, bc]) => this.canStepTo(nodeIdx, br, bc).ok);
-      if (validBridges.length > 0) {
-        let chosen = validBridges[0];
-        if (validBridges.length === 2 && len >= 2) {
-          const prevDr = lr - path[len - 2][0], prevDc = lc - path[len - 2][1];
-          const sameDir = validBridges.find(([br, bc]) => (br - lr) === prevDr && (bc - lc) === prevDc);
-          if (sameDir) chosen = sameDir;
+    // 快速划屏连续补帧（Bresenham/贪心逐格推进，甩手跨多格绝不断触！）
+    let curR = lr, curC = lc;
+    const manhattan = Math.abs(nr - curR) + Math.abs(nc - curC);
+    if (manhattan > 1 && manhattan <= 6) {
+      let moved = false;
+      for (let guard = 0; guard < 6; guard++) {
+        if (this.won || this.portalHoldCell || this.slurpTimer) break;
+        const pNow = this.paths[nodeIdx];
+        curR = pNow[pNow.length - 1][0];
+        curC = pNow[pNow.length - 1][1];
+        const remR = nr - curR, remC = nc - curC;
+        if (remR === 0 && remC === 0) break;
+        const stepCandidates = [];
+        const sR = remR === 0 ? 0 : (remR > 0 ? 1 : -1);
+        const sC = remC === 0 ? 0 : (remC > 0 ? 1 : -1);
+        if (Math.abs(remR) >= Math.abs(remC)) {
+          if (sR !== 0) stepCandidates.push([curR + sR, curC]);
+          if (sC !== 0) stepCandidates.push([curR, curC + sC]);
+        } else {
+          if (sC !== 0) stepCandidates.push([curR, curC + sC]);
+          if (sR !== 0) stepCandidates.push([curR + sR, curC]);
         }
-        const s1 = this._trySingleStep(nodeIdx, chosen[0], chosen[1]);
-        if (s1.ok && !this.won && !this.portalHoldCell) {
-          this._trySingleStep(nodeIdx, nr, nc);
+        // 若两轴皆可走且已有惯性方向，优先保持原方向丝滑拐弯
+        const validSteps = stepCandidates.filter(([tr, tc]) => this.canStepTo(nodeIdx, tr, tc).ok);
+        if (!validSteps.length) break;
+        let pick = validSteps[0];
+        if (validSteps.length === 2 && pNow.length >= 2) {
+          const pdr = curR - pNow[pNow.length - 2][0], pdc = curC - pNow[pNow.length - 2][1];
+          const same = validSteps.find(([tr, tc]) => (tr - curR) === pdr && (tc - curC) === pdc);
+          if (same) pick = same;
         }
-        return;
+        const st = this._trySingleStep(nodeIdx, pick[0], pick[1]);
+        if (!st.ok) break;
+        moved = true;
       }
+      if (moved) return;
     }
 
     const res = this._trySingleStep(nodeIdx, nr, nc);
@@ -462,6 +623,7 @@ class PichattoCore {
   }
 
   pointerUp() {
+    this.hasDragPx = false;
     if (!this.isDragging) return;
     this.isDragging = false;
     this.activeNode = -1;
@@ -523,7 +685,7 @@ class PichattoCore {
   undo() {
     if (this.won || !this.history.length) return false;
     this.paths = this.history.pop();
-    this.retractCount += 1;
+    this.retractCount += 1; this.comboCount = 0;
     this.deadIslandCells.clear();
     if (this.audio) this.audio.playBack();
     return true;
@@ -535,7 +697,7 @@ class PichattoCore {
     this.paths = this.level.nodes.map((n, idx) =>
       this.lockedNodes.has(idx) ? n.sol.map(([r, c]) => [r, c]) : [[n.r, n.c]]
     );
-    this.retractCount += 1;
+    this.retractCount += 1; this.comboCount = 0;
     this.highlightedHintNode = -1;
     this.deadIslandCells.clear();
     this.portalHoldCell = null;

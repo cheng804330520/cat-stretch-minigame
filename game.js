@@ -41,11 +41,32 @@ const core = new PichattoCore(platform, audio, {
     renderer.triggerBounce(nodeIdx, 0.08, 110);
   },
   onNodeComplete: (nodeIdx, r, c) => {
-    renderer.triggerBounce(nodeIdx, 0.2, 230);
+    renderer.triggerBounce(nodeIdx, 0.22, 240);
     if (lastLayout) {
       const hx = lastLayout.ox + (c + 0.5) * lastLayout.cell;
       const hy = lastLayout.oy + (r + 0.5) * lastLayout.cell;
-      renderer.spawnParticles(hx, hy, 6, 'star');
+      renderer.spawnParticles(hx, hy, 7, 'star');
+    }
+  },
+  onPickup: (r, c, reward) => {
+    if (lastLayout) {
+      const hx = lastLayout.ox + (c + 0.5) * lastLayout.cell;
+      const hy = lastLayout.oy + (r + 0.5) * lastLayout.cell;
+      renderer.spawnParticles(hx, hy, 6, 'mixed');
+      renderer.spawnFloatingText(hx, hy - 10, `+${reward} 小鱼干`, '#d97706');
+    }
+  },
+  onCombo: (combo, r, c, bonus) => {
+    if (lastLayout) {
+      const hx = lastLayout.ox + (c + 0.5) * lastLayout.cell;
+      const hy = lastLayout.oy + (r + 0.5) * lastLayout.cell;
+      renderer.spawnParticles(hx, hy, 10, 'mixed');
+      renderer.spawnFloatingText(hx, hy - 22, `COMBO x${combo}  +${bonus}`, '#ea580c');
+    }
+  },
+  onAutoSlurpStart: (nodeIdx) => {
+    if (lastLayout) {
+      renderer.spawnFloatingText(lastLayout.boardX + lastLayout.boardSize / 2, lastLayout.boardY + 26, '哧溜绝杀！', '#e11d48');
     }
   },
   onIceSlide: (nodeIdx) => {
@@ -339,13 +360,17 @@ wx.onTouchStart((e) => {
   if (ui.scene !== 'play' || ui.activeModal) return;
 
   const rc = hitBoard(x, y);
-  if (rc) core.pointerDownCell(rc.r, rc.c);
+  if (rc) {
+    core.setDragPx(x, y);
+    core.pointerDownCell(rc.r, rc.c);
+  }
 });
 
 wx.onTouchMove((e) => {
   if (ui.scene !== 'play' || !core.isDragging || ui.activeModal) return;
   const t = e.touches && e.touches[0];
   if (!t) return;
+  core.setDragPx(t.clientX, t.clientY);
   const rc = hitBoard(t.clientX, t.clientY);
   if (rc) core.pointerMoveCell(rc.r, rc.c);
 });
